@@ -1,0 +1,85 @@
+# Git Árbol
+
+**Cliente Git de escritorio para Windows, visual, rápido y en español.** Ve el árbol de commits de todas tus ramas, trabaja con varios repositorios en pestañas, revisa diferencias lado a lado, crea y revisa pull requests y genera mensajes de commit con IA (Ollama en local o GitHub Copilot).
+
+Usa el `git` que ya tienes instalado: no cambia tu configuración ni tus repositorios por su cuenta.
+
+![Git Árbol](docs/screenshot.png)
+
+## Descarga
+
+1. Ve a **[Releases](../../releases/latest)** y descarga `GitArbol-<versión>-win-x64.zip`.
+2. Descomprímelo en una carpeta (por ejemplo `C:\Programas\GitArbol`).
+3. Abre **`GitArbol.exe`**.
+
+> **Windows SmartScreen**: el ejecutable no está firmado digitalmente, así que la primera vez Windows puede mostrar
+> "Windows protegió su PC". Pulsa **Más información → Ejecutar de todas formas**.
+
+### Requisitos
+
+| | |
+|---|---|
+| Sistema | Windows 10 u 11 de 64 bits |
+| Obligatorio | [Git para Windows](https://git-scm.com/download/win) en el `PATH` |
+| Opcional | [GitHub CLI](https://cli.github.com/) (`gh`) para pull requests, publicar repos y usar tu licencia de Copilot |
+| Opcional | [Ollama](https://ollama.com/) para IA en local (por ejemplo `ollama pull qwen3.5:9b`) |
+
+## Qué puedes hacer
+
+### Ver y navegar el historial
+- **Árbol de commits** de todas las ramas con foto del autor, título, fecha y SHA. Los stashes y los cambios sin confirmar aparecen como nodos.
+- **¿La rama está en el origen?** Cada rama indica si existe en el remoto, si va por delante o por detrás (↑/↓) o si su rama remota se borró.
+- **Barra lateral con buscador** (Ctrl+F): ramas locales y remotas agrupadas por carpetas, pull requests, worktrees, stashes y etiquetas.
+- **Pestañas**: un repositorio por pestaña (Ctrl+O para abrir, Ctrl+Tab para cambiar, Ctrl+W para cerrar).
+- **Buscar archivos eliminados** (Ctrl+Shift+F): encuentra un archivo borrado en cualquier rama, mira todos sus cambios y restáuralo.
+
+### Trabajar con ramas
+- **Arrastra una rama sobre otra** para hacer merge, rebase o crear un pull request.
+- **Clic derecho en una rama**: pull (también de ramas que no tienes abiertas), push, upstream, fast-forward, merge, rebase, renombrar, etiquetar, crear worktree…
+- **Cambiar de rama sin perder nada**: si tienes cambios sin confirmar, se guardan solos en un stash.
+- **Eliminar carpetas enteras de ramas** (`bug/`, `feature/`…): antes de borrar, comprueba si los cambios de cada rama ya están en el remoto (merge, squash, rebase o cherry-pick) para no perder trabajo.
+- **Stashes**: aplicar, pop, renombrar, exportar como parche y ocultar del árbol.
+
+### Cambios y commits
+- **Visor de diferencias** lado a lado o unificado, con resaltado de sintaxis, cambios dentro de la línea y mapa de cambios.
+- **Clic derecho en un archivo**: descartar, ignorar, guardar en stash, historial, blame, editar, abrir en el editor, crear parche…
+- **Inicializar una carpeta** como repositorio (con `.gitignore` según el tipo de proyecto) y **publicarla en GitHub** con la cuenta que elijas.
+
+### Pull requests e integraciones
+- **Integraciones por perfil**: GitHub, GitHub Enterprise, GitLab, Bitbucket, Azure DevOps y Jira. Cada perfil tiene sus propias cuentas, pestañas y autor de commits.
+- **Pull requests abiertos**: los tuyos, los asignados y los que esperan tu revisión, con su descripción, archivos y diferencias.
+- **Revisar**: aprobar, comentar o solicitar cambios, y pedir una revisión a **GitHub Copilot**.
+- **Crear pull requests** con plantilla del repositorio, revisores, asignados, etiquetas y borrador.
+- **Jira**: las claves tipo `ABC-123` en ramas, commits y PRs muestran la incidencia y su estado.
+
+### Inteligencia artificial
+Elige el proveedor desde el botón **IA** de la barra:
+- **Ollama** (local, nada sale de tu equipo),
+- **GitHub Copilot** con tu licencia (mediante la CLI oficial de Copilot),
+- **GitHub Models**.
+
+Sirve para generar el mensaje de commit (solo con los archivos preparados), explicar un commit, redactar un pull request rellenando la plantilla del repositorio y preparar un borrador de revisión.
+
+## Privacidad y seguridad
+- Los tokens de las integraciones se guardan **cifrados con el almacén de Windows (DPAPI)** y nunca se muestran en la interfaz.
+- Con Copilot, la IA recibe solo el texto de los cambios: se ejecuta en una carpeta vacía y sin permiso para ejecutar comandos, leer o escribir archivos.
+- Los datos de la app (perfiles, pestañas, ajustes) se guardan en `%APPDATA%\git-arbol`.
+
+## Compilar desde el código
+
+Necesitas [Node.js](https://nodejs.org/) 18 o superior.
+
+```powershell
+npm install
+npm start                 # ejecutar en modo desarrollo
+npm start -- C:\ruta\repo # abrir repositorios directamente
+npm run dist              # generar dist\GitArbol-win32-x64\GitArbol.exe
+```
+
+Hecho con [Electron](https://www.electronjs.org/), HTML, CSS y JavaScript sin frameworks.
+
+Variables para pruebas: `GIT_ARBOL_USERDATA` (carpeta de datos alternativa), `GIT_ARBOL_SHOT` (captura de pantalla) y `GIT_ARBOL_SHOT_JS` (script a ejecutar antes de la captura).
+
+## Licencia
+
+[MIT](LICENSE)

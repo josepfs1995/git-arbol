@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>Git Árbol</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Pestañas de repositorios -->
+  <header id="tabbar">
+    <div id="tabs"></div>
+    <button id="btn-add-tab" class="tab-add" title="Abrir repositorio (Ctrl+O)">＋</button>
+  </header>
+
+  <!-- Barra de herramientas -->
+  <nav id="toolbar">
+    <div class="tb-sel" id="tb-repo" title="Repositorio">
+      <small>repositorio</small><b><span id="tb-repo-name">—</span> <span class="car"></span></b>
+    </div>
+    <div class="tb-chev"></div>
+    <div class="tb-sel" id="tb-branch" title="Cambiar de rama">
+      <small>rama</small><b><span id="tb-branch-name">—</span> <span class="car"></span></b>
+    </div>
+    <div class="tb-actions">
+      <button class="tb-btn" data-act="fetch" title="git fetch --all --prune"><small>Fetch</small><i data-ic="fetch"></i></button>
+      <div class="tb-split">
+        <button class="tb-btn" data-act="pull" title="git pull --ff-only"><small>Pull</small><i data-ic="pull"></i></button>
+        <button class="tb-btn tb-more" data-act="pullMenu" title="Más opciones de pull"><i data-ic="caretDown" data-size="12"></i></button>
+      </div>
+      <button class="tb-btn" data-act="push" title="git push (crea el upstream si no existe)"><small>Push</small><i data-ic="push"></i></button>
+      <button class="tb-btn" data-act="branch" title="Crear rama desde HEAD"><small>Rama</small><i data-ic="branch"></i></button>
+      <button class="tb-btn" data-act="stash" title="Guardar cambios en un stash"><small>Stash</small><i data-ic="stash"></i></button>
+      <button class="tb-btn" data-act="stashPop" title="Aplicar y quitar el último stash"><small>Pop</small><i data-ic="pop"></i></button>
+    </div>
+    <div class="tb-right">
+      <button class="tb-btn" data-act="findFile" title="Buscar archivos eliminados en todo el historial (Ctrl+Shift+F)"><small>Eliminados</small><i data-ic="search"></i></button>
+      <button class="tb-btn" data-act="terminal" title="Abrir PowerShell en el repositorio"><small>Terminal</small><i data-ic="terminal"></i></button>
+      <button class="tb-btn" data-act="ai" title="Configurar IA (Ollama)"><small>IA</small><i data-ic="sparkle"></i></button>
+      <button class="tb-btn" data-act="refresh" title="Recargar (F5)"><small>Recargar</small><i data-ic="refresh"></i></button>
+      <div class="tb-profile" id="tb-profile" title="Perfil"></div>
+    </div>
+  </nav>
+
+  <main id="layout">
+    <!-- Barra lateral -->
+    <aside id="sidebar">
+      <div id="filter-info" class="hidden"><span>Filtrando <b id="filter-count"></b></span><button id="filter-clear">Quitar filtro</button></div>
+      <div class="search-wrap">
+        <span class="s-ico" data-ic="search" data-size="14"></span>
+        <input id="search" type="text" placeholder="Filtrar ramas, worktrees, stashes… (Ctrl+F)" autocomplete="off" spellcheck="false" />
+        <button id="search-x" class="hidden" title="Limpiar">✕</button>
+      </div>
+      <div id="side-lists"></div>
+      <div id="side-resize"></div>
+    </aside>
+
+    <!-- Centro: árbol o diff -->
+    <section id="center">
+      <div id="banner" class="hidden"></div>
+      <div id="graph-view">
+        <div id="graph-header" class="row header">
+          <div class="c-refs">Rama / etiqueta</div>
+          <div class="c-graph">Árbol</div>
+          <div class="c-msg">Mensaje del commit</div>
+          <div class="c-author">Autor</div>
+          <div class="c-date">Fecha</div>
+          <div class="c-hash">SHA</div>
+        </div>
+        <div id="graph-scroll"><div id="graph-body"></div></div>
+      </div>
+      <div id="diff-view" class="hidden">
+        <div class="dv-bar">
+          <div class="dv-file"><span id="dv-path"></span><span id="dv-stats"></span><span id="dv-ctx" class="dv-ctx"></span></div>
+          <div class="dv-tools">
+            <div class="seg">
+              <button data-dv="full" title="Archivo completo">Archivo</button>
+              <button data-dv="changes" title="Solo los cambios con algo de contexto">Solo cambios</button>
+            </div>
+            <div class="seg">
+              <button data-dv="prev" title="Cambio anterior (Alt+↑)"><i data-ic="up"></i></button>
+              <button data-dv="next" title="Cambio siguiente (Alt+↓)"><i data-ic="down"></i></button>
+            </div>
+            <div class="seg">
+              <button data-dv="unified" title="Vista unificada"><i data-ic="unified"></i></button>
+              <button data-dv="split" title="Vista dividida (antes | después)"><i data-ic="split"></i></button>
+            </div>
+            <button class="dv-close" data-dv="close" title="Volver al árbol (Esc)"><i data-ic="close"></i></button>
+          </div>
+        </div>
+        <div class="dv-heads"><div>Antes <span id="dv-before"></span></div><div>Después <span id="dv-after"></span></div></div>
+        <div class="dv-wrap">
+          <div id="diff-scroll"></div>
+          <div id="diff-overview"></div>
+        </div>
+      </div>
+      <div id="empty" class="empty hidden">
+        <div class="empty-inner">
+          <div class="empty-logo" data-ic="branch" data-size="72"></div>
+          <h2>Ningún repositorio abierto</h2>
+          <p>Abre una carpeta con un repositorio git para ver sus ramas y su histórico.</p>
+          <button id="btn-empty-open" class="primary">Abrir repositorio</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Panel derecho: commit o WIP -->
+    <div id="detail-resize" title="Arrastra para cambiar el ancho · doble clic: ancho por defecto"></div>
+    <aside id="detail" class="hidden"></aside>
+  </main>
+
+  <div id="toasts"></div>
+  <div id="modal" class="hidden"></div>
+  <div id="ctxmenu" class="hidden"></div>
+  <div id="drag-ghost" class="hidden"></div>
+
+  <script src="icons.js"></script>
+  <script src="graph.js"></script>
+  <script src="diff.js"></script>
+  <script src="markdown.js"></script>
+  <script src="prs.js"></script>
+  <script src="files.js"></script>
+  <script src="prdialog.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

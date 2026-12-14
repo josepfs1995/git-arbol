@@ -1,0 +1,563 @@
+// Integraciones por perfil: GitHub, GitHub Enterprise, GitLab, GitLab self-managed, Bitbucket, Azure DevOps y Jira.
+// Los tokens se guardan cifrados (safeStorage → DPAPI en Windows) y nunca salen del proceso principal.
+const { safeStorage } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+let file = null;
+const meCache = new Map();
+const forget = pid => { for (const k of [...meCache.keys()]) if (k.startsWith(pid + ':')) meCache.delete(k); };
+const load = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return {}; } };
+const save = d => fs.writeFileSync(file, JSON.stringify(d, null, 2));
+function init(userData) { file = path.join(userData, 'integraciones.json'); }
+
+function enc(s) {
+  if (!s) return '';
+  return safeStorage.isEncryptionAvailable()
+    ? 'enc:' + safeStorage.encryptString(s).toString('base64')
+    : 'raw:' + Buffer.from(s).toString('base64');
+}
+function dec(s) {
+  if (!s) return '';
+  if (s.startsWith('enc:')) return safeStorage.decryptString(Buffer.from(s.slice(4), 'base64'));
+  if (s.startsWith('raw:')) return Buffer.from(s.slice(4), 'base64').toString();
+  return '';
+}
+const b64 = s => Buffer.from(s).toString('base64');
+const normHost = h => String(h || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+
+// ---------- HTTP ----------
+async function req(url, { headers = {}, method = 'GET', body } = {}) {
+  const res = await fetch(url, {
+    method,
+    headers: { 'User-Agent': 'git-arbol', Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(20000),
+  });
+  const text = await res.text();
+  let data; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!res.ok) {
+    const msg = data?.message || data?.error?.message || data?.errorMessages?.join(', ') || (Array.isArray(data?.errors) ? data.errors.map(e => e.message || e).join(', ') : '')
+      || (typeof data === 'string' ? data.replace(/<[^>]+>/g, ' ').trim().slice(0, 200) : '');
+    const e = new Error(`${res.status} ${msg || res.statusText}`);
+    e.status = res.status;
+    throw e;
+  }
+  return data;
+}
+
+// ---------- Repositorio a partir del remoto ----------
+function repoInfo(remote) {
+  if (!remote?.web) return null;
+  const u = new URL(remote.web);
+  const host = u.host.toLowerCase();
+  const parts = u.pathname.replace(/^\/+|\/+$/g, '').split('/');
+  if (/dev\.azure\.com$/.test(host)) {
+    const gi = parts.indexOf('_git');
+    return { host, provider: 'azure', org: parts[0], project: parts[gi - 1], name: parts[gi + 1], path: parts.join('/'), web: remote.web };
+  }
+  if (/\.visualstudio\.com$/.test(host)) {
+    const gi = parts.indexOf('_git');
+    return { host, provider: 'azure', org: host.split('.')[0], project: parts[gi - 1], name: parts[gi + 1], path: parts.join('/'), web: remote.web };
+  }
+  return { host, provider: remote.provider, path: parts.join('/'), web: remote.web };
+}
+
+function pick(all, repo) {
+  const h = repo.host;
+  if (h === 'github.com') return ['github', all.github];
+  if (h === 'gitlab.com') return ['gitlab', all.gitlab];
+  if (h === 'bitbucket.org') return ['bitbucket', all.bitbucket];
+  if (repo.provider === 'azure') return ['azure', all.azure];
+  if (all['github-enterprise'] && normHost(all['github-enterprise'].host) === h) return ['github-enterprise', all['github-enterprise']];
+  if (all['gitlab-self'] && normHost(all['gitlab-self'].host) === h) return ['gitlab-self', all['gitlab-self']];
+  if (repo.provider === 'github') return ['github-enterprise', null];
+  if (repo.provider === 'gitlab') return ['gitlab-self', null];
+  return [null, null];
+}
+
+// ---------- Adaptadores ----------
+const reviewState = s => ({ APPROVED: 'APPROVED', CHANGES_REQUESTED: 'CHANGES_REQUESTED', COMMENTED: 'COMMENTED', DISMISSED: 'PENDING' }[s] || 'PENDING');
+
+const github = {
+  api: cfg => (cfg?.host && normHost(cfg.host) !== 'github.com' ? `https://${normHost(cfg.host)}/api/v3` : 'https://api.github.com'),
+  headers: cfg => ({ Accept: 'application/vnd.github+json', ...(cfg?.token ? { Authorization: `Bearer ${cfg.token}` } : {}) }),
+  user: u => (u ? { login: u.login, name: u.login, avatar: u.avatar_url, id: u.id } : null),
+  async me(cfg) { const u = await req(`${github.api(cfg)}/user`, { headers: github.headers(cfg) }); return { login: u.login, name: u.name || u.login, avatar: u.avatar_url, id: u.id }; },
+  norm(p, me) {
+    return {
+      number: p.number, title: p.title, url: p.html_url, draft: !!p.draft, author: github.user(p.user),
+      source: p.head?.ref, sourceRepo: p.head?.repo?.full_name, fork: !!p.head?.repo && p.head.repo.full_name !== p.base?.repo?.full_name, target: p.base?.ref, created: p.created_at, updated: p.updated_at,
+      body: p.body || '', labels: (p.labels || []).map(l => ({ name: l.name, color: '#' + (l.color || '6b7383') })),
+      assignees: (p.assignees || []).map(github.user),
+      reviewers: (p.requested_reviewers || []).map(u => ({ ...github.user(u), state: 'PENDING' })),
+      mine: !!me && p.user?.login === me.login,
+      assigned: !!me && (p.assignees || []).some(a => a.login === me.login),
+      reviewRequested: !!me && (p.requested_reviewers || []).some(r => r.login === me.login),
+    };
+  },
+  async list(cfg, repo, me) {
+    const out = [];
+    for (let page = 1; page <= 3; page++) {
+      const arr = await req(`${github.api(cfg)}/repos/${repo.path}/pulls?state=open&per_page=100&page=${page}`, { headers: github.headers(cfg) });
+      out.push(...arr.map(p => github.norm(p, me)));
+      if (arr.length < 100) break;
+    }
+    return out;
+  },
+  async detail(cfg, repo, n, me) {
+    const base = `${github.api(cfg)}/repos/${repo.path}/pulls/${n}`, headers = github.headers(cfg);
+    const [p, reviews, files] = await Promise.all([
+      req(base, { headers }), req(`${base}/reviews?per_page=100`, { headers }).catch(() => []), req(`${base}/files?per_page=100`, { headers }).catch(() => []),
+    ]);
+    const pr = github.norm(p, me);
+    const last = new Map();
+    for (const r of reviews) {
+      if (!r.user) continue;
+      const prev = last.get(r.user.login);
+      if (r.state === 'COMMENTED' && prev && prev.state !== 'COMMENTED') continue; // un comentario no anula una aprobación
+      last.set(r.user.login, { ...github.user(r.user), state: reviewState(r.state) });
+    }
+    for (const r of last.values()) if (!pr.reviewers.some(x => x.login === r.login)) pr.reviewers.push(r);
+    Object.assign(pr, {
+      additions: p.additions, deletions: p.deletions, changedFiles: p.changed_files, commits: p.commits,
+      comments: (p.comments || 0) + (p.review_comments || 0), mergeable: p.mergeable_state,
+      files: files.map(f => ({ status: { added: 'A', removed: 'D', renamed: 'R', copied: 'C' }[f.status] || 'M', path: f.filename, from: f.previous_filename || null, additions: f.additions, deletions: f.deletions })),
+    });
+    return pr;
+  },
+};
+
+const bitbucket = {
+  api: 'https://api.bitbucket.org/2.0',
+  headers: cfg => (cfg?.token ? { Authorization: 'Basic ' + b64(`${cfg.username}:${cfg.token}`) } : {}),
+  user: u => (u ? { login: u.nickname || u.display_name, name: u.display_name, avatar: u.links?.avatar?.href, id: u.account_id } : null),
+  async me(cfg) { const u = await req(`${bitbucket.api}/user`, { headers: bitbucket.headers(cfg) }); return { ...bitbucket.user(u), login: u.username || u.nickname }; },
+  norm(p, me) {
+    const parts = p.participants || [];
+    return {
+      number: p.id, title: p.title, url: p.links?.html?.href, draft: !!p.draft, author: bitbucket.user(p.author),
+      source: p.source?.branch?.name, fork: !!p.source?.repository && p.source.repository.full_name !== p.destination?.repository?.full_name, target: p.destination?.branch?.name, created: p.created_on, updated: p.updated_on,
+      body: p.description || p.summary?.raw || '', labels: [], assignees: [],
+      reviewers: (p.reviewers || []).map(r => {
+        const pt = parts.find(x => x.user?.account_id === r.account_id);
+        const state = pt?.state === 'approved' || pt?.approved ? 'APPROVED' : pt?.state === 'changes_requested' ? 'CHANGES_REQUESTED' : 'PENDING';
+        return { ...bitbucket.user(r), state };
+      }),
+      mine: !!me && p.author?.account_id === me.id,
+      assigned: false,
+      reviewRequested: !!me && (p.reviewers || []).some(r => r.account_id === me.id),
+      comments: p.comment_count,
+    };
+  },
+  async list(cfg, repo, me) {
+    const out = [];
+    let url = `${bitbucket.api}/repositories/${repo.path}/pullrequests?state=OPEN&pagelen=50&fields=${encodeURIComponent('+values.participants,+values.reviewers,+values.description')}`;
+    for (let i = 0; url && i < 4; i++) {
+      const d = await req(url, { headers: bitbucket.headers(cfg) });
+      out.push(...(d.values || []).map(p => bitbucket.norm(p, me)));
+      url = d.next;
+    }
+    return out;
+  },
+  async detail(cfg, repo, n, me) {
+    const base = `${bitbucket.api}/repositories/${repo.path}/pullrequests/${n}`, headers = bitbucket.headers(cfg);
+    const [p, ds] = await Promise.all([req(base, { headers }), req(`${base}/diffstat?pagelen=100`, { headers }).catch(() => ({ values: [] }))]);
+    const pr = bitbucket.norm(p, me);
+    const files = (ds.values || []).map(f => ({
+      status: { added: 'A', removed: 'D', renamed: 'R' }[f.status] || 'M', path: (f.new || f.old)?.path, from: f.status === 'renamed' ? f.old?.path : null,
+      additions: f.lines_added, deletions: f.lines_removed,
+    }));
+    return { ...pr, files, changedFiles: files.length, additions: files.reduce((a, f) => a + (f.additions || 0), 0), deletions: files.reduce((a, f) => a + (f.deletions || 0), 0) };
+  },
+};
+
+const gitlab = {
+  api: (cfg, repo) => `https://${normHost(cfg?.host) || repo?.host || 'gitlab.com'}/api/v4`,
+  headers: cfg => (cfg?.token ? { 'PRIVATE-TOKEN': cfg.token } : {}),
+  user: u => (u ? { login: u.username, name: u.name, avatar: u.avatar_url, id: u.id } : null),
+  async me(cfg) { return gitlab.user(await req(`${gitlab.api(cfg)}/user`, { headers: gitlab.headers(cfg) })); },
+  pid: repo => encodeURIComponent(repo.path),
+  norm(m, me) {
+    return {
+      number: m.iid, title: m.title, url: m.web_url, draft: !!(m.draft || m.work_in_progress), author: gitlab.user(m.author),
+      source: m.source_branch, fork: m.source_project_id !== m.target_project_id, target: m.target_branch, created: m.created_at, updated: m.updated_at, body: m.description || '',
+      labels: (m.labels || []).map(n => ({ name: typeof n === 'string' ? n : n.name, color: '#6b7383' })),
+      assignees: (m.assignees || []).map(gitlab.user),
+      reviewers: (m.reviewers || []).map(u => ({ ...gitlab.user(u), state: 'PENDING' })),
+      mine: !!me && m.author?.id === me.id,
+      assigned: !!me && (m.assignees || []).some(a => a.id === me.id),
+      reviewRequested: !!me && (m.reviewers || []).some(r => r.id === me.id),
+      comments: m.user_notes_count,
+    };
+  },
+  async list(cfg, repo, me) {
+    const arr = await req(`${gitlab.api(cfg, repo)}/projects/${gitlab.pid(repo)}/merge_requests?state=opened&per_page=100`, { headers: gitlab.headers(cfg) });
+    return arr.map(m => gitlab.norm(m, me));
+  },
+  async detail(cfg, repo, n, me) {
+    const base = `${gitlab.api(cfg, repo)}/projects/${gitlab.pid(repo)}/merge_requests/${n}`, headers = gitlab.headers(cfg);
+    const [m, appr, diffs] = await Promise.all([
+      req(base, { headers }), req(`${base}/approvals`, { headers }).catch(() => null), req(`${base}/diffs?per_page=100`, { headers }).catch(() => []),
+    ]);
+    const pr = gitlab.norm(m, me);
+    for (const a of appr?.approved_by || []) {
+      const u = gitlab.user(a.user);
+      const r = pr.reviewers.find(x => x.id === u.id);
+      if (r) r.state = 'APPROVED'; else pr.reviewers.push({ ...u, state: 'APPROVED' });
+    }
+    const files = (Array.isArray(diffs) ? diffs : []).map(f => ({
+      status: f.new_file ? 'A' : f.deleted_file ? 'D' : f.renamed_file ? 'R' : 'M', path: f.new_path, from: f.renamed_file ? f.old_path : null,
+    }));
+    return { ...pr, files, changedFiles: files.length || Number(m.changes_count) || 0 };
+  },
+};
+
+const azure = {
+  headers: cfg => ({ Authorization: 'Basic ' + b64(':' + (cfg?.token || '')) }),
+  base: repo => `https://dev.azure.com/${repo.org}/${encodeURIComponent(repo.project)}/_apis/git/repositories/${encodeURIComponent(repo.name)}`,
+  user: u => (u ? { login: u.uniqueName, name: u.displayName, avatar: u.imageUrl, id: u.id } : null),
+  async me(cfg, org) {
+    const d = await req(`https://dev.azure.com/${org || cfg.org}/_apis/connectionData`, { headers: azure.headers(cfg) });
+    return { login: d.authenticatedUser?.properties?.Account?.$value || d.authenticatedUser?.providerDisplayName, name: d.authenticatedUser?.providerDisplayName, id: d.authenticatedUser?.id };
+  },
+  vote: v => (v >= 5 ? 'APPROVED' : v <= -5 ? 'CHANGES_REQUESTED' : 'PENDING'),
+  norm(p, me, repo) {
+    return {
+      number: p.pullRequestId, title: p.title, url: `${repo.web}/pullrequest/${p.pullRequestId}`, draft: !!p.isDraft, author: azure.user(p.createdBy),
+      source: (p.sourceRefName || '').replace('refs/heads/', ''), fork: !!p.forkSource, target: (p.targetRefName || '').replace('refs/heads/', ''),
+      created: p.creationDate, body: p.description || '', labels: (p.labels || []).map(l => ({ name: l.name, color: '#6b7383' })), assignees: [],
+      reviewers: (p.reviewers || []).map(r => ({ ...azure.user(r), state: azure.vote(r.vote) })),
+      mine: !!me && p.createdBy?.id === me.id, assigned: false,
+      reviewRequested: !!me && (p.reviewers || []).some(r => r.id === me.id),
+    };
+  },
+  async list(cfg, repo, me) {
+    const d = await req(`${azure.base(repo)}/pullrequests?searchCriteria.status=active&$top=100&api-version=7.0`, { headers: azure.headers(cfg) });
+    return (d.value || []).map(p => azure.norm(p, me, repo));
+  },
+  async detail(cfg, repo, n, me) {
+    const p = await req(`${azure.base(repo)}/pullrequests/${n}?api-version=7.0`, { headers: azure.headers(cfg) });
+    return { ...azure.norm(p, me, repo), files: null }; // la lista de archivos se calcula con git local
+  },
+};
+
+const ADAPTERS = { github, 'github-enterprise': github, gitlab, 'gitlab-self': gitlab, bitbucket, azure };
+
+// ---------- Datos para el formulario de pull request: revisores, asignados y etiquetas ----------
+const META = {
+  async github(cfg, repo) {
+    const H = { headers: github.headers(cfg) }, base = `${github.api(cfg)}/repos/${repo.path}`;
+    const [users, labels] = await Promise.all([
+      req(`${base}/assignees?per_page=100`, H).catch(() => []),
+      req(`${base}/labels?per_page=100`, H).catch(() => []),
+    ]);
+    return {
+      fields: { reviewers: true, assignees: true, labels: true },
+      users: users.map(u => ({ id: u.login, login: u.login, name: u.login, avatar: u.avatar_url })),
+      labels: labels.map(l => ({ id: l.name, name: l.name, color: '#' + l.color, description: l.description || '' })),
+    };
+  },
+  async gitlab(cfg, repo) {
+    const H = { headers: gitlab.headers(cfg) }, base = `${gitlab.api(cfg, repo)}/projects/${gitlab.pid(repo)}`;
+    const [users, labels] = await Promise.all([
+      req(`${base}/members/all?per_page=100`, H).catch(() => []),
+      req(`${base}/labels?per_page=100`, H).catch(() => []),
+    ]);
+    return {
+      fields: { reviewers: true, assignees: true, labels: true },
+      users: users.map(u => ({ id: u.id, login: u.username, name: u.name, avatar: u.avatar_url })),
+      labels: labels.map(l => ({ id: l.name, name: l.name, color: l.color, description: l.description || '' })),
+    };
+  },
+  async bitbucket(cfg, repo) {
+    const H = { headers: bitbucket.headers(cfg) }, ws = repo.path.split('/')[0];
+    const [def, members] = await Promise.all([
+      req(`${bitbucket.api}/repositories/${repo.path}/effective-default-reviewers?pagelen=100`, H).catch(() => ({ values: [] })),
+      req(`${bitbucket.api}/workspaces/${ws}/members?pagelen=100`, H).catch(() => ({ values: [] })),
+    ]);
+    const map = new Map();
+    for (const u of [...(def.values || []).map(v => v.user), ...(members.values || []).map(v => v.user)]) {
+      if (u?.uuid && !map.has(u.uuid)) map.set(u.uuid, { id: u.uuid, login: u.nickname || u.display_name, name: u.display_name, avatar: u.links?.avatar?.href });
+    }
+    return { fields: { reviewers: true, assignees: false, labels: false }, users: [...map.values()], labels: [], defaultReviewers: (def.values || []).map(v => v.user?.uuid).filter(Boolean) };
+  },
+  async azure() { return { fields: { reviewers: false, assignees: false, labels: false }, users: [], labels: [] }; },
+};
+META['github-enterprise'] = META.github;
+META['gitlab-self'] = META.gitlab;
+
+// ---------- Crear pull request con todas las opciones ----------
+// args: { source, target, title, body, draft, reviewers, assignees, labels, headOwner }
+const CREATE = {
+  async github(cfg, repo, a) {
+    const H = github.headers(cfg), base = `${github.api(cfg)}/repos/${repo.path}`;
+    const head = a.headOwner ? `${a.headOwner}:${a.source}` : a.source;
+    const p = await req(`${base}/pulls`, { method: 'POST', headers: H, body: { title: a.title, head, base: a.target, body: a.body, draft: !!a.draft } });
+    const warnings = [];
+    const extra = async (what, fn) => { try { await fn(); } catch (e) { warnings.push(`${what}: ${e.message}`); } };
+    if (a.reviewers?.length) await extra('Revisores', () => req(`${base}/pulls/${p.number}/requested_reviewers`, { method: 'POST', headers: H, body: { reviewers: a.reviewers } }));
+    if (a.assignees?.length) await extra('Asignados', () => req(`${base}/issues/${p.number}/assignees`, { method: 'POST', headers: H, body: { assignees: a.assignees } }));
+    if (a.labels?.length) await extra('Etiquetas', () => req(`${base}/issues/${p.number}/labels`, { method: 'POST', headers: H, body: { labels: a.labels } }));
+    return { url: p.html_url, number: p.number, warnings };
+  },
+  async gitlab(cfg, repo, a) {
+    const m = await req(`${gitlab.api(cfg, repo)}/projects/${gitlab.pid(repo)}/merge_requests`, {
+      method: 'POST', headers: gitlab.headers(cfg),
+      body: {
+        source_branch: a.source, target_branch: a.target, title: (a.draft && !/^draft:/i.test(a.title) ? 'Draft: ' : '') + a.title, description: a.body,
+        ...(a.assignees?.length ? { assignee_ids: a.assignees } : {}), ...(a.reviewers?.length ? { reviewer_ids: a.reviewers } : {}),
+        ...(a.labels?.length ? { labels: a.labels.join(',') } : {}),
+      },
+    });
+    return { url: m.web_url, number: m.iid, warnings: [] };
+  },
+  async bitbucket(cfg, repo, a) {
+    const p = await req(`${bitbucket.api}/repositories/${repo.path}/pullrequests`, {
+      method: 'POST', headers: bitbucket.headers(cfg),
+      body: {
+        title: a.title, description: a.body, draft: !!a.draft, source: { branch: { name: a.source } }, destination: { branch: { name: a.target } },
+        ...(a.reviewers?.length ? { reviewers: a.reviewers.map(uuid => ({ uuid })) } : {}),
+      },
+    });
+    return { url: p.links?.html?.href, number: p.id, warnings: [] };
+  },
+  async azure(cfg, repo, a) {
+    const p = await req(`${azure.base(repo)}/pullrequests?api-version=7.0`, {
+      method: 'POST', headers: azure.headers(cfg),
+      body: { sourceRefName: `refs/heads/${a.source}`, targetRefName: `refs/heads/${a.target}`, title: a.title, description: a.body, isDraft: !!a.draft },
+    });
+    return { url: `${repo.web}/pullrequest/${p.pullRequestId}`, number: p.pullRequestId, warnings: [] };
+  },
+};
+CREATE['github-enterprise'] = CREATE.github;
+CREATE['gitlab-self'] = CREATE.gitlab;
+
+// ---------- Revisiones: aprobar, comentar, solicitar cambios ----------
+// event: 'APPROVE' | 'COMMENT' | 'REQUEST_CHANGES'
+const REVIEW = {
+  async github(cfg, repo, n, { event, body }) {
+    await req(`${github.api(cfg)}/repos/${repo.path}/pulls/${n}/reviews`, { method: 'POST', headers: github.headers(cfg), body: { event, body: body || '' } });
+  },
+  async gitlab(cfg, repo, n, { event, body }) {
+    const base = `${gitlab.api(cfg, repo)}/projects/${gitlab.pid(repo)}/merge_requests/${n}`, headers = gitlab.headers(cfg);
+    if (event === 'APPROVE') await req(`${base}/approve`, { method: 'POST', headers, body: {} });
+    if (event === 'REQUEST_CHANGES') await req(`${base}/unapprove`, { method: 'POST', headers, body: {} }).catch(() => {});
+    const text = event === 'REQUEST_CHANGES' ? `**Cambios solicitados**\n\n${body || ''}` : body;
+    if (text?.trim()) await req(`${base}/notes`, { method: 'POST', headers, body: { body: text } });
+  },
+  async bitbucket(cfg, repo, n, { event, body }) {
+    const base = `${bitbucket.api}/repositories/${repo.path}/pullrequests/${n}`, headers = bitbucket.headers(cfg);
+    if (event === 'APPROVE') await req(`${base}/approve`, { method: 'POST', headers });
+    if (event === 'REQUEST_CHANGES') await req(`${base}/request-changes`, { method: 'POST', headers });
+    if (body?.trim()) await req(`${base}/comments`, { method: 'POST', headers, body: { content: { raw: body } } });
+  },
+  async azure(cfg, repo, n, { event, body }, me) {
+    const base = `${azure.base(repo)}/pullrequests/${n}`, headers = azure.headers(cfg);
+    if (event !== 'COMMENT') {
+      if (!me?.id) throw new Error('No se pudo identificar tu usuario de Azure DevOps.');
+      await req(`${base}/reviewers/${me.id}?api-version=7.0`, { method: 'PUT', headers, body: { vote: event === 'APPROVE' ? 10 : -5 } });
+    }
+    if (body?.trim()) await req(`${base}/threads?api-version=7.0`, { method: 'POST', headers, body: { comments: [{ content: body, commentType: 1 }], status: 1 } });
+  },
+};
+REVIEW['github-enterprise'] = REVIEW.github;
+REVIEW['gitlab-self'] = REVIEW.gitlab;
+
+const COPILOT_BOT = 'copilot-pull-request-reviewer[bot]';
+async function requestCopilotApi(cfg, repo, n) {
+  const r = await req(`${github.api(cfg)}/repos/${repo.path}/pulls/${n}/requested_reviewers`, {
+    method: 'POST', headers: github.headers(cfg), body: { reviewers: [COPILOT_BOT] },
+  });
+  // GitHub acepta la petición aunque ignore un revisor que no puede asignar: se comprueba que Copilot quedó en la lista.
+  const ok = (r?.requested_reviewers || []).some(u => /copilot/i.test(u.login));
+  if (!ok) { const e = new Error('GitHub no añadió a Copilot como revisor.'); e.status = 422; throw e; }
+}
+
+
+const jira = {
+  base: cfg => `https://${normHost(cfg.host)}`,
+  ver: kind => (kind === 'jira-cloud' ? '3' : '2'),
+  headers: (cfg, kind) => (kind === 'jira-cloud' ? { Authorization: 'Basic ' + b64(`${cfg.email}:${cfg.token}`) } : { Authorization: `Bearer ${cfg.token}` }),
+  async me(cfg, kind) {
+    const u = await req(`${jira.base(cfg)}/rest/api/${jira.ver(kind)}/myself`, { headers: jira.headers(cfg, kind) });
+    return { login: u.emailAddress || u.name, name: u.displayName, avatar: u.avatarUrls?.['48x48'] };
+  },
+  async issue(cfg, kind, key) {
+    const i = await req(`${jira.base(cfg)}/rest/api/${jira.ver(kind)}/issue/${encodeURIComponent(key)}?fields=summary,status,issuetype,assignee,priority`, { headers: jira.headers(cfg, kind) });
+    const f = i.fields || {};
+    return {
+      key: i.key, summary: f.summary, status: f.status?.name, statusColor: f.status?.statusCategory?.colorName,
+      type: f.issuetype?.name, assignee: f.assignee?.displayName, priority: f.priority?.name, url: `${jira.base(cfg)}/browse/${i.key}`,
+    };
+  },
+};
+
+// ---------- API pública ----------
+function withSecrets(entry) {
+  if (!entry) return null;
+  const { tokenEnc, ...rest } = entry;
+  return { ...rest, token: dec(tokenEnc) };
+}
+
+function publicList(profileId) {
+  const all = load()[profileId] || {};
+  const out = {};
+  for (const [k, v] of Object.entries(all)) {
+    const { tokenEnc, ...rest } = v;
+    out[k] = { ...rest, connected: !!tokenEnc };
+  }
+  return out;
+}
+
+async function connect(profileId, provider, form) {
+  const cfg = {
+    host: normHost(form.host), username: (form.username || '').trim(), email: (form.email || '').trim(),
+    org: String(form.org || '').trim().replace(/^https?:\/\/dev\.azure\.com\//, '').replace(/\/.*$/, ''), token: (form.token || '').trim(),
+  };
+  if (!cfg.token) throw new Error('Falta el token.');
+  if (['github-enterprise', 'gitlab-self', 'jira-cloud', 'jira-dc'].includes(provider) && !cfg.host) throw new Error('Falta la URL del servidor.');
+  if (provider === 'bitbucket' && !cfg.username) throw new Error('Falta el usuario o correo de Atlassian.');
+  if (provider === 'jira-cloud' && !cfg.email) throw new Error('Falta el correo de tu cuenta de Atlassian.');
+  let user;
+  if (provider.startsWith('jira')) user = await jira.me(cfg, provider);
+  else if (provider === 'azure') user = cfg.org ? await azure.me(cfg, cfg.org) : { name: 'Token de Azure DevOps', login: '' };
+  else user = await ADAPTERS[provider].me(cfg);
+  const all = load();
+  all[profileId] = all[profileId] || {};
+  const { token, ...rest } = cfg;
+  all[profileId][provider] = { ...rest, user, tokenEnc: enc(token), via: form.via || 'token', connectedAt: new Date().toISOString() };
+  save(all);
+  forget(profileId);
+  return publicList(profileId)[provider];
+}
+
+function disconnect(profileId, provider) {
+  const all = load();
+  if (all[profileId]) { delete all[profileId][provider]; save(all); }
+  forget(profileId);
+}
+
+function deleteProfile(profileId) {
+  const all = load();
+  delete all[profileId];
+  save(all);
+}
+
+async function meFor(profileId, provider, cfg, repo) {
+  if (!cfg?.token) return null;
+  const key = `${profileId}:${provider}:${repo?.org || ''}`;
+  if (meCache.has(key)) return meCache.get(key);
+  const me = provider === 'azure' ? await azure.me(cfg, repo.org) : await ADAPTERS[provider].me(cfg);
+  meCache.set(key, me);
+  return me;
+}
+
+function resolve(profileId, remote) {
+  const repo = repoInfo(remote);
+  if (!repo) return { repo: null };
+  const [provider, entry] = pick(load()[profileId] || {}, repo);
+  return { repo, provider, cfg: withSecrets(entry) };
+}
+
+async function prList(profileId, remote) {
+  const { repo, provider, cfg } = resolve(profileId, remote);
+  if (!repo || !provider) return { unsupported: true, host: repo?.host, noRemote: !remote, url: remote?.url };
+  const adapter = ADAPTERS[provider];
+  const authed = !!cfg?.token;
+  if (!authed && (provider === 'azure' || provider.endsWith('-enterprise') || provider.endsWith('-self'))) return { needs: provider, host: repo.host };
+  try {
+    const me = authed ? await meFor(profileId, provider, cfg, repo) : null;
+    const prs = await adapter.list(authed ? cfg : { host: cfg?.host || (provider === 'gitlab-self' || provider === 'github-enterprise' ? repo.host : '') }, repo, me);
+    return { provider, host: repo.host, repoPath: repo.path, me, anonymous: !authed, prs };
+  } catch (e) {
+    if (!authed && [401, 403, 404].includes(e.status)) return { needs: provider, host: repo.host, error: e.message };
+    if (authed && [401, 403, 404].includes(e.status)) return { noAccess: true, provider, host: repo.host, repoPath: repo.path, account: cfg.user?.login || '', via: cfg.via, error: accessHint(provider, repo, cfg, e) };
+    throw e;
+  }
+}
+
+// Explica un 401/403/404 con token: casi siempre es que el token no tiene acceso a ese repositorio.
+function accessHint(provider, repo, cfg, e) {
+  const who = cfg.user?.login ? ` con la cuenta ${cfg.user.login}` : '';
+  let tip = '';
+  if (provider.startsWith('github')) {
+    tip = 'Si es un token fine-grained, en "Resource owner" elige la organización del repositorio y dale acceso a ese repo con permisos '
+      + 'Pull requests y Contents (lectura). Si es clásico, necesita "repo" y, si la organización usa SSO, pulsa "Configure SSO" → Authorize en la página del token. '
+      + 'También puedes reconectar usando la sesión de GitHub CLI (gh).';
+  } else if (provider === 'bitbucket') tip = 'Revisa que el API token tenga permisos de lectura de repositorios y pull requests en ese workspace.';
+  else if (provider.startsWith('gitlab')) tip = 'El token necesita el permiso read_api (o api) y ser miembro del proyecto.';
+  else if (provider === 'azure') tip = 'El PAT necesita el permiso Code (Read) en esa organización.';
+  return `${e.status === 401 ? 'Token rechazado' : 'Sin acceso'} a ${repo.path}${who} (${e.message}). ${tip}`;
+}
+
+async function prDetail(profileId, remote, number) {
+  const { repo, provider, cfg } = resolve(profileId, remote);
+  if (!provider) throw new Error('Este remoto no tiene una integración compatible.');
+  const me = cfg?.token ? await meFor(profileId, provider, cfg, repo) : null;
+  try {
+    return { provider, ...(await ADAPTERS[provider].detail(cfg || {}, repo, number, me)) };
+  } catch (e) {
+    if (cfg?.token && [401, 403, 404].includes(e.status)) throw new Error(accessHint(provider, repo, cfg, e));
+    throw e;
+  }
+}
+
+async function prCreate(profileId, remote, args) {
+  const { repo, provider, cfg } = resolve(profileId, remote);
+  if (!provider || !cfg?.token) return null; // sin integración: se usa gh o el navegador
+  return CREATE[provider](cfg, repo, args);
+}
+
+// null si el perfil no tiene integración para ese remoto (main puede intentarlo con gh).
+async function prMeta(profileId, remote) {
+  const { repo, provider, cfg } = resolve(profileId, remote);
+  if (!provider) return { provider: null, fields: {}, users: [], labels: [] };
+  if (!cfg?.token) return null;
+  const me = await meFor(profileId, provider, cfg, repo).catch(() => null);
+  return { provider, me: me?.login || null, ...(await META[provider](cfg, repo)) };
+}
+
+const issueCache = new Map();
+async function jiraIssues(profileId, keys) {
+  const all = load()[profileId] || {};
+  const kind = all['jira-cloud'] ? 'jira-cloud' : all['jira-dc'] ? 'jira-dc' : null;
+  if (!kind) return { connected: false, issues: [] };
+  const cfg = withSecrets(all[kind]);
+  const issues = await Promise.all([...new Set(keys)].slice(0, 10).map(async key => {
+    const ck = `${profileId}:${key}`, hit = issueCache.get(ck);
+    if (hit && Date.now() - hit.at < 5 * 60e3) return hit.v;
+    const v = await jira.issue(cfg, kind, key).catch(e => (e.status === 404 ? null : { key, error: e.message }));
+    issueCache.set(ck, { v, at: Date.now() });
+    return v;
+  }));
+  return { connected: true, issues: issues.filter(Boolean) };
+}
+
+function githubToken(profileId) {
+  return withSecrets((load()[profileId] || {}).github)?.token || '';
+}
+
+async function prReview(profileId, remote, number, args) {
+  const { repo, provider, cfg } = resolve(profileId, remote);
+  if (!provider || !cfg?.token) throw new Error(`Conecta ${provider || 'el proveedor'} en las integraciones del perfil para revisar.`);
+  const me = await meFor(profileId, provider, cfg, repo).catch(() => null);
+  try {
+    await REVIEW[provider](cfg, repo, number, args, me);
+  } catch (e) {
+    if (e.status === 422 && /own pull request/i.test(e.message)) throw new Error('GitHub no permite aprobar ni pedir cambios en tu propio pull request. Puedes dejar un comentario.');
+    if ([401, 403, 404].includes(e.status)) throw new Error(accessHint(provider, repo, cfg, e) + ' Para revisar, el token necesita permiso de escritura en Pull requests.');
+    throw e;
+  }
+}
+
+// Devuelve { ok } si se pidió por API, o { fallback: {repoArg} } para que main lo intente con gh.
+async function prRequestCopilot(profileId, remote, number) {
+  const { repo, provider, cfg } = resolve(profileId, remote);
+  if (!provider?.startsWith('github')) throw new Error('La revisión de Copilot solo existe en GitHub.');
+  const repoArg = repo.host === 'github.com' ? repo.path : `${repo.host}/${repo.path}`;
+  if (!cfg?.token) return { fallback: { repoArg } };
+  try { await requestCopilotApi(cfg, repo, number); return { ok: true }; } catch (e) { return { fallback: { repoArg }, error: e.message }; }
+}
+
+module.exports = { githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };
