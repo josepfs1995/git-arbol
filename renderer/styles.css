@@ -676,3 +676,8 @@ button.rv:disabled { opacity: .45; cursor: default; }
 .sc-row mark { background: color-mix(in srgb, var(--accent) 40%, transparent); color: inherit; border-radius: 2px; }
 .sc-ref { font-size: 11px; margin-left: 6px; padding: 0 6px; border-radius: 99px; background: var(--bg-4); color: var(--text-2); }
 .sc-ref.far { color: #e3a33b; }
+
+.pr-sha { color: var(--accent); cursor: pointer; }
+.pr-sha:hover { text-decoration: underline; }
+.pr-copy { background: none; border: none; color: var(--text-3); cursor: pointer; padding: 0 2px; vertical-align: middle; }
+.pr-copy:hover { color: var(--text); }

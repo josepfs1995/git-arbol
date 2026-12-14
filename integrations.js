@@ -87,7 +87,7 @@ const github = {
   norm(p, me) {
     return {
       number: p.number, title: p.title, url: p.html_url, draft: !!p.draft, author: github.user(p.user),
-      source: p.head?.ref, sourceRepo: p.head?.repo?.full_name, fork: !!p.head?.repo && p.head.repo.full_name !== p.base?.repo?.full_name, target: p.base?.ref, created: p.created_at, updated: p.updated_at,
+      headSha: p.head?.sha, source: p.head?.ref, sourceRepo: p.head?.repo?.full_name, fork: !!p.head?.repo && p.head.repo.full_name !== p.base?.repo?.full_name, target: p.base?.ref, created: p.created_at, updated: p.updated_at,
       body: p.body || '', labels: (p.labels || []).map(l => ({ name: l.name, color: '#' + (l.color || '6b7383') })),
       assignees: (p.assignees || []).map(github.user),
       reviewers: (p.requested_reviewers || []).map(u => ({ ...github.user(u), state: 'PENDING' })),
@@ -137,7 +137,7 @@ const bitbucket = {
     const parts = p.participants || [];
     return {
       number: p.id, title: p.title, url: p.links?.html?.href, draft: !!p.draft, author: bitbucket.user(p.author),
-      source: p.source?.branch?.name, fork: !!p.source?.repository && p.source.repository.full_name !== p.destination?.repository?.full_name, target: p.destination?.branch?.name, created: p.created_on, updated: p.updated_on,
+      headSha: p.source?.commit?.hash, source: p.source?.branch?.name, fork: !!p.source?.repository && p.source.repository.full_name !== p.destination?.repository?.full_name, target: p.destination?.branch?.name, created: p.created_on, updated: p.updated_on,
       body: p.description || p.summary?.raw || '', labels: [], assignees: [],
       reviewers: (p.reviewers || []).map(r => {
         const pt = parts.find(x => x.user?.account_id === r.account_id);
@@ -181,7 +181,7 @@ const gitlab = {
   norm(m, me) {
     return {
       number: m.iid, title: m.title, url: m.web_url, draft: !!(m.draft || m.work_in_progress), author: gitlab.user(m.author),
-      source: m.source_branch, fork: m.source_project_id !== m.target_project_id, target: m.target_branch, created: m.created_at, updated: m.updated_at, body: m.description || '',
+      headSha: m.sha, source: m.source_branch, fork: m.source_project_id !== m.target_project_id, target: m.target_branch, created: m.created_at, updated: m.updated_at, body: m.description || '',
       labels: (m.labels || []).map(n => ({ name: typeof n === 'string' ? n : n.name, color: '#6b7383' })),
       assignees: (m.assignees || []).map(gitlab.user),
       reviewers: (m.reviewers || []).map(u => ({ ...gitlab.user(u), state: 'PENDING' })),
@@ -225,7 +225,7 @@ const azure = {
   norm(p, me, repo) {
     return {
       number: p.pullRequestId, title: p.title, url: `${repo.web}/pullrequest/${p.pullRequestId}`, draft: !!p.isDraft, author: azure.user(p.createdBy),
-      source: (p.sourceRefName || '').replace('refs/heads/', ''), fork: !!p.forkSource, target: (p.targetRefName || '').replace('refs/heads/', ''),
+      headSha: p.lastMergeSourceCommit?.commitId, source: (p.sourceRefName || '').replace('refs/heads/', ''), fork: !!p.forkSource, target: (p.targetRefName || '').replace('refs/heads/', ''),
       created: p.creationDate, body: p.description || '', labels: (p.labels || []).map(l => ({ name: l.name, color: '#6b7383' })), assignees: [],
       reviewers: (p.reviewers || []).map(r => ({ ...azure.user(r), state: azure.vote(r.vote) })),
       mine: !!me && p.createdBy?.id === me.id, assigned: false,

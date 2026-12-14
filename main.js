@@ -1016,6 +1016,24 @@ const actions = {
   async prWebUrl(cwd, a) { const { to, headOwner } = await prRemotes(cwd, a.fromRemote, a.toRemote); return prWebUrl(to, { ...a, headOwner }); },
   diffFile,
   // Trae la referencia de un pull request (útil para los que vienen de un fork) y opcionalmente cambia a ella.
+  // Trae la rama del PR (o su head si viene de un fork) para poder ubicarla en el árbol. Devuelve el hash de su último commit.
+  async locatePr(cwd, { number, provider, source, fork, sha }) {
+    const remote = (await prRemote(cwd))?.name || 'origin';
+    let ref;
+    if (!fork && source) {
+      ref = `refs/remotes/${remote}/${source}`;
+      await git(cwd, ['fetch', remote, `+refs/heads/${source}:${ref}`]).catch(e => { if (!sha) throw e; });
+    } else {
+      // De un fork: se guarda como rama remota "<remoto>/pr/N" para que aparezca en el árbol.
+      const src = /^gitlab/.test(provider) ? `merge-requests/${number}/head` : `pull/${number}/head`;
+      ref = `refs/remotes/${remote}/pr/${number}`;
+      await git(cwd, ['fetch', remote, `+refs/${src}:${ref}`]).catch(e => { if (!sha) throw e; });
+    }
+    const hash = (await git(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`]).catch(() => '')).trim();
+    if (hash) return { hash, ref: ref.replace('refs/remotes/', '') };
+    if (sha && (await git(cwd, ['cat-file', '-e', `${sha}^{commit}`]).then(() => true, () => false))) return { hash: sha, ref: '' };
+    throw new Error(`No se pudo traer la rama ${source || '#' + number} desde ${remote}.`);
+  },
   async fetchPr(cwd, { number, provider, checkout }) {
     const remote = (await prRemote(cwd))?.name || 'origin';
     const src = /^gitlab/.test(provider) ? `merge-requests/${number}/head` : `pull/${number}/head`;

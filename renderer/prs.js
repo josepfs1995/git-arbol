@@ -197,7 +197,8 @@ async function renderPrDetail(n) {
   const head = h(`<div class="pr-head"><div class="pr-num">#${pr.number}</div><div class="pr-title">${esc(pr.title)}</div>
     <div class="pr-line"><span class="pr-badge ${pr.draft ? 'draft' : 'open'}">${pr.draft ? 'Borrador' : 'Abierto'}</span>
     <span class="pr-who"></span><b>${esc(author.name || author.login || '')}</b> quiere fusionar <code>${esc(pr.fork && pr.sourceRepo ? pr.sourceRepo + ':' : '')}${esc(pr.source)}</code> en <code>${esc(pr.target)}</code></div>
-    <div class="pr-when">${pr.created ? `creado ${relDate(new Date(pr.created).getTime())} · ${fmtDate(new Date(pr.created).getTime())}` : ''}</div></div>`);
+    <div class="pr-when">${pr.created ? `creado ${relDate(new Date(pr.created).getTime())} · ${fmtDate(new Date(pr.created).getTime())}` : ''}
+      <span class="pr-last"></span></div></div>`);
   $('.pr-who', head).appendChild(avatarEl({ author: author.name || author.login, email: author.login, avatar: author.avatar }));
   sc.appendChild(head);
 
@@ -207,7 +208,7 @@ async function renderPrDetail(n) {
 
   const remoteHead = pr.fork ? null : t.data.branches.remote.find(r => r.branch === pr.source && r.remote === 'origin') || t.data.branches.remote.find(r => r.branch === pr.source);
   const acts = h(`<div class="pr-acts"><button class="secondary" data-co>${icon('check', 13)} Checkout</button>
-    <button class="secondary" data-tree ${remoteHead ? '' : 'disabled title="Haz Fetch para traer la rama"'}>${icon('branch', 13)} Ver en el árbol</button>
+    <button class="secondary" data-tree title="Ubicar el último commit del PR en el árbol (trae la rama si no está)">${icon('branch', 13)} Ver en el árbol</button>
     <button class="secondary" data-web>${icon('external', 13)} Abrir</button></div>`);
   $('[data-co]', acts).onclick = async () => {
     if (pr.fork) {
@@ -217,7 +218,26 @@ async function renderPrDetail(n) {
     const local = t.data.branches.local.find(b => b.name === pr.source);
     if (local) { if (!local.current) checkout(pr.source); else toast(`Ya estás en ${pr.source}`); } else checkoutRemote({ name: `origin/${pr.source}`, branch: pr.source });
   };
-  $('[data-tree]', acts).onclick = () => remoteHead && selectCommit(remoteHead.hash, true);
+  // Ubica en el árbol el último commit del PR: trae la rama (o el head del fork) si hace falta y salta a él.
+  const locate = async btn => {
+    if (btn) { btn.disabled = true; btn.classList.add('busy'); }
+    try {
+      const r = await window.api.action(t.path, 'locatePr', { number: pr.number, provider, source: pr.source, fork: pr.fork, sha: pr.headSha || remoteHead?.hash });
+      if (!t.data.commits.some(c => c.hash === r.hash) || (remoteHead && remoteHead.hash !== r.hash) || !remoteHead) await refresh(t, true);
+      await goToCommit(r.hash);
+      if (r.ref) toast(`#${pr.number}: último commit ${r.hash.slice(0, 7)} en ${r.ref}`, 'ok');
+    } catch (e) { toast(cleanErr(e), 'err'); }
+    if (btn) { btn.disabled = false; btn.classList.remove('busy'); }
+  };
+  $('[data-tree]', acts).onclick = e => locate(e.currentTarget);
+  const sha = pr.headSha || remoteHead?.hash;
+  if (sha) {
+    const last = h(`<span> · último commit <a class="pr-sha mono" title="Ubicar en el árbol">${esc(sha.slice(0, 7))}</a>
+      <button class="pr-copy" title="Copiar SHA completo">${icon('file', 11)}</button></span>`);
+    $('.pr-sha', last).onclick = () => locate($('[data-tree]', acts));
+    $('.pr-copy', last).onclick = () => { navigator.clipboard.writeText(sha); toast('SHA copiado', 'ok'); };
+    $('.pr-last', head).appendChild(last);
+  }
   $('[data-web]', acts).onclick = () => window.api.openExternal(pr.url);
   sc.appendChild(acts);
   sc.appendChild(reviewBox(t, pr, provider));
