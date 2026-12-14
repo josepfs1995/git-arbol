@@ -287,6 +287,7 @@ async function refresh(t = tab(), quiet = false) {
   if (t.selected === WIP && !t.data?.status.total) t.selected = null;
   renderAll();
   loadPrs(t);
+  loadJira(t);
   // Si hay un diff abierto del directorio de trabajo, se recarga para reflejar los cambios.
   if (t.diff && ['staged', 'unstaged', 'untracked'].includes(t.diff.mode)) {
     const still = [...(t.data?.status.staged || []), ...(t.data?.status.unstaged || [])].some(f => f.path === t.diff.file);
@@ -468,6 +469,9 @@ function renderSidebar() {
 
   // PULL REQUESTS (de la integración del perfil activo)
   box.appendChild(prSection());
+
+  // JIRA (tareas sin asignar / mías)
+  box.appendChild(jiraSection());
 
   // WORKTREES
   const wts = d.worktrees.filter(w => match(w.path, w.branch));

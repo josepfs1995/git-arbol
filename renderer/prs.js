@@ -603,11 +603,13 @@ function jiraCard(i) {
       </div>
     </div>
     <div class="actions"><span class="jc-hint">Clic en una imagen para verla en grande</span><span class="grow"></span>
-      <button class="secondary" data-copy>${icon('file', 14)} Copiar clave</button><button class="primary" data-open>${icon('external', 14)} Abrir en Jira</button></div></div>`);
+      <button class="secondary" data-branch>${icon('branch', 14)} Crear rama</button><button class="secondary" data-copy>${icon('file', 14)} Copiar clave</button><button class="primary" data-open>${icon('external', 14)} Abrir en Jira</button></div></div>`);
   const close = openModal(dlg);
   $('[data-x]', dlg).onclick = () => close();
   $('[data-copy]', dlg).onclick = () => { navigator.clipboard.writeText(i.key); toast(`${i.key} copiado`, 'ok'); };
   $('[data-open]', dlg).onclick = () => window.api.openExternal(i.url);
+  $('[data-branch]', dlg).onclick = () => { close(); branchFromIssue(i); };
+  if (!tab()?.data) $('[data-branch]', dlg).remove();
   if (!$('.jc-fig', dlg)) $('.jc-hint', dlg).remove();
   setTimeout(() => { $('.jc-main', dlg).scrollTop = 0; }, 30);
 

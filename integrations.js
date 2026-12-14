@@ -505,6 +505,30 @@ const jira = {
     return { login: u.emailAddress || u.name, name: u.displayName, avatar: u.avatarUrls?.['48x48'] };
   },
   // Se usa la API v2 también en Cloud: devuelve la descripción en formato wiki (texto), más fácil de mostrar que ADF.
+  async search(cfg, kind, jql, max = 50) {
+    const fields = 'summary,status,issuetype,assignee,priority,updated,parent';
+    const q = `jql=${encodeURIComponent(jql)}&fields=${fields}&maxResults=${max}`;
+    const H = { headers: jira.headers(cfg, kind) };
+    let r;
+    if (kind === 'jira-cloud') {
+      // Jira Cloud retiró /rest/api/2/search; el nuevo es /rest/api/3/search/jql.
+      r = await req(`${jira.base(cfg)}/rest/api/3/search/jql?${q}`, H).catch(e => (e.status === 404 ? req(`${jira.base(cfg)}/rest/api/2/search?${q}`, H) : Promise.reject(e)));
+    } else r = await req(`${jira.base(cfg)}/rest/api/2/search?${q}`, H);
+    return (r.issues || []).map(i => {
+      const f = i.fields || {};
+      return {
+        key: i.key, summary: f.summary, status: f.status?.name, statusColor: f.status?.statusCategory?.colorName, type: f.issuetype?.name,
+        subtask: !!f.issuetype?.subtask, assignee: f.assignee?.displayName || null, priority: f.priority?.name, updated: f.updated,
+        parent: f.parent ? { key: f.parent.key, summary: f.parent.fields?.summary } : null, url: `${jira.base(cfg)}/browse/${i.key}`,
+      };
+    });
+  },
+  async assignMe(cfg, kind, key) {
+    const u = await req(`${jira.base(cfg)}/rest/api/2/myself`, { headers: jira.headers(cfg, kind) });
+    const body = kind === 'jira-cloud' ? { accountId: u.accountId } : { name: u.name };
+    await req(`${jira.base(cfg)}/rest/api/2/issue/${encodeURIComponent(key)}/assignee`, { method: 'PUT', headers: jira.headers(cfg, kind), body });
+    return u.displayName;
+  },
   async issue(cfg, kind, key) {
     const fields = 'summary,status,issuetype,assignee,reporter,priority,description,labels,components,fixVersions,parent,created,updated,comment,attachment';
     const i = await req(`${jira.base(cfg)}/rest/api/2/issue/${encodeURIComponent(key)}?fields=${fields}`, { headers: jira.headers(cfg, kind) });
@@ -666,6 +690,37 @@ async function jiraIssues(profileId, keys) {
   return { connected: true, issues: issues.filter(Boolean).map(v => (v.attachments ? { ...v, attachments: v.attachments.map(({ _content, ...a }) => a) } : v)) };
 }
 
+function jiraCfg(profileId) {
+  const all = load()[profileId] || {};
+  const kind = all['jira-cloud'] ? 'jira-cloud' : all['jira-dc'] ? 'jira-dc' : null;
+  return kind ? { kind, cfg: withSecrets(all[kind]) } : null;
+}
+
+// Tareas de Jira para la barra lateral. mode: 'unassigned' | 'mine'. projects: claves de proyecto (PEGA, AMP…).
+async function jiraSearch(profileId, { mode = 'unassigned', projects = [], max = 50 } = {}) {
+  const j = jiraCfg(profileId);
+  if (!j) return { connected: false, issues: [] };
+  const keys = [...new Set(projects.map(x => String(x).toUpperCase()).filter(x => /^[A-Z][A-Z0-9_]{0,19}$/.test(x)))];
+  const proj = keys.length ? `project in (${keys.join(',')}) AND ` : '';
+  const who = mode === 'mine' ? 'assignee = currentUser()' : 'assignee is EMPTY';
+  const jql = `${proj}${who} AND statusCategory != Done ORDER BY priority DESC, updated DESC`;
+  try {
+    return { connected: true, jql, issues: await jira.search(j.cfg, j.kind, jql, Math.min(100, max)) };
+  } catch (e) {
+    if (keys.length && e.status === 400) throw new Error(`Jira no reconoce alguno de estos proyectos: ${keys.join(', ')}. Revisa los proyectos de la sección Jira.`);
+    throw e;
+  }
+}
+
+async function jiraAssignMe(profileId, key) {
+  const j = jiraCfg(profileId);
+  if (!j) throw new Error('Jira no está conectado en este perfil.');
+  if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key)) throw new Error('Clave de Jira no válida.');
+  const who = await jira.assignMe(j.cfg, j.kind, key);
+  for (const k of [...issueCache.keys()]) if (k.endsWith(`:${key}`)) issueCache.delete(k);
+  return who;
+}
+
 // Descarga un adjunto ya listado por jiraIssues (solo esos: no se aceptan URL del renderer). Devuelve un data: URL.
 const attUrls = new Map(), attCache = new Map();
 async function jiraAttachment(profileId, id) {
@@ -712,4 +767,4 @@ async function prRequestCopilot(profileId, remote, number) {
   try { await requestCopilotApi(cfg, repo, number); return { ok: true }; } catch (e) { return { fallback: { repoArg }, error: e.message }; }
 }
 
-module.exports = { jiraAttachment, _COMMENTS: COMMENTS, _jiraWikiToMd: jiraWikiToMd, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };
+module.exports = { jiraAttachment, jiraSearch, jiraAssignMe, _COMMENTS: COMMENTS, _jiraWikiToMd: jiraWikiToMd, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };

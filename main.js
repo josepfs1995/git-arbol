@@ -887,7 +887,10 @@ const actions = {
   },
   openWorkFile: (cwd, { path: file }) => shell.openPath(inRepo(cwd, file)),
   // Crear una rama desde otra guardando antes los cambios sin confirmar en un stash.
-  async branchWithStash(cwd, { name, from, carry }) {
+  async branchWithStash(cwd, { name, from, carry, fetchFrom, noTrack }) {
+    if (fetchFrom?.remote && fetchFrom?.branch) {
+      await git(cwd, ['fetch', fetchFrom.remote, `+refs/heads/${fetchFrom.branch}:refs/remotes/${fetchFrom.remote}/${fetchFrom.branch}`]);
+    }
     const st = await readStatus(cwd);
     let stashed = false;
     if (st.total) {
@@ -896,7 +899,7 @@ const actions = {
       stashed = true;
     }
     try {
-      await git(cwd, ['switch', '-c', name, from]);
+      await git(cwd, ['switch', ...(noTrack ? ['--no-track'] : []), '-c', name, from]);
     } catch (e) {
       if (stashed) await git(cwd, ['stash', 'pop']).catch(() => {});
       throw e;
@@ -1249,6 +1252,8 @@ ipcMain.handle('pr:copilot', async (_e, pid, dir, n) => {
   }
 });
 ipcMain.handle('jira:issues', (_e, pid, keys) => integ.jiraIssues(pid, keys));
+ipcMain.handle('jira:search', (_e, pid, opts) => integ.jiraSearch(pid, opts || {}));
+ipcMain.handle('jira:assignMe', (_e, pid, key) => integ.jiraAssignMe(pid, String(key)));
 ipcMain.handle('jira:attachment', (_e, pid, id) => integ.jiraAttachment(pid, String(id)));
 ipcMain.handle('git:globalIdentity', async () => {
   const get = k => git(process.cwd(), ['config', '--global', k]).then(s => s.trim()).catch(() => '');
