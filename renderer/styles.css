@@ -818,3 +818,19 @@ button.rv:disabled { opacity: .45; cursor: default; }
 .jb-warn { color: #e3a33b; margin-bottom: 6px; } .jb-warn a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 .jb-err { color: #ef7b74; font-size: 12px; min-height: 14px; margin-top: 2px; }
 .jb-dlg .actions button { display: inline-flex; align-items: center; gap: 6px; }
+
+/* Elegir tablero de Jira */
+.jbd-dlg { width: min(620px, 94vw); }
+.jbd-search { display: flex; align-items: center; gap: 6px; margin: 10px 0 6px; background: var(--bg-3); border: 1px solid var(--line-2); border-radius: 6px; padding: 0 8px; color: var(--text-3); }
+.jbd-search input { flex: 1; background: none; border: none; outline: none; color: var(--text); padding: 7px 0; font: inherit; }
+.jbd-list { max-height: 320px; overflow-y: auto; border: 1px solid var(--line-2); border-radius: 6px; margin-bottom: 10px; }
+.jbd-item { display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; border-bottom: 1px solid var(--line); font-size: 13px; }
+.jbd-item:last-child { border-bottom: none; }
+.jbd-item:hover { background: var(--bg-3); }
+.jbd-item.on { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.jbd-item b { font-weight: 600; }
+.jbd-proj { margin-left: auto; color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.jbd-type { font-size: 10.5px; padding: 1px 7px; border-radius: 99px; background: var(--bg-4); color: var(--text-2); flex: none; }
+.jbd-type.scrum { color: #4c9aff; } .jbd-type.kanban { color: #36b37e; }
+.jbd-dlg .actions { display: flex; align-items: center; gap: 8px; } .jbd-dlg .actions .grow { flex: 1; }
+.jr-proj { max-width: 130px; }

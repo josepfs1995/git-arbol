@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld('api', {
   prReview: (pid, dir, n, args) => ipcRenderer.invoke('pr:review', pid, dir, n, args),
   prCopilot: (pid, dir, n) => ipcRenderer.invoke('pr:copilot', pid, dir, n),
   jiraIssues: (pid, keys) => ipcRenderer.invoke('jira:issues', pid, keys),
+  jiraBoards: (pid, opts) => ipcRenderer.invoke('jira:boards', pid, opts),
   jiraSearch: (pid, opts) => ipcRenderer.invoke('jira:search', pid, opts),
   jiraAssignMe: (pid, key) => ipcRenderer.invoke('jira:assignMe', pid, key),
   jiraAttachment: (pid, id) => ipcRenderer.invoke('jira:attachment', pid, id),

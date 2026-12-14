@@ -1252,6 +1252,7 @@ ipcMain.handle('pr:copilot', async (_e, pid, dir, n) => {
   }
 });
 ipcMain.handle('jira:issues', (_e, pid, keys) => integ.jiraIssues(pid, keys));
+ipcMain.handle('jira:boards', (_e, pid, opts) => integ.jiraBoards(pid, opts || {}));
 ipcMain.handle('jira:search', (_e, pid, opts) => integ.jiraSearch(pid, opts || {}));
 ipcMain.handle('jira:assignMe', (_e, pid, key) => integ.jiraAssignMe(pid, String(key)));
 ipcMain.handle('jira:attachment', (_e, pid, id) => integ.jiraAttachment(pid, String(id)));

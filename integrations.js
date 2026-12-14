@@ -514,14 +514,35 @@ const jira = {
       // Jira Cloud retiró /rest/api/2/search; el nuevo es /rest/api/3/search/jql.
       r = await req(`${jira.base(cfg)}/rest/api/3/search/jql?${q}`, H).catch(e => (e.status === 404 ? req(`${jira.base(cfg)}/rest/api/2/search?${q}`, H) : Promise.reject(e)));
     } else r = await req(`${jira.base(cfg)}/rest/api/2/search?${q}`, H);
-    return (r.issues || []).map(i => {
+    return (r.issues || []).map(i => jira.brief(cfg, i));
+  },
+  brief(cfg, i) {
+    {
       const f = i.fields || {};
       return {
         key: i.key, summary: f.summary, status: f.status?.name, statusColor: f.status?.statusCategory?.colorName, type: f.issuetype?.name,
         subtask: !!f.issuetype?.subtask, assignee: f.assignee?.displayName || null, priority: f.priority?.name, updated: f.updated,
         parent: f.parent ? { key: f.parent.key, summary: f.parent.fields?.summary } : null, url: `${jira.base(cfg)}/browse/${i.key}`,
       };
-    });
+    }
+  },
+  // Tableros (API Agile, igual en Cloud y Data Center).
+  async boards(cfg, kind, { name, project } = {}) {
+    const H = { headers: jira.headers(cfg, kind) }, out = [];
+    for (let start = 0; start < 300; start += 50) {
+      const q = `maxResults=50&startAt=${start}${name ? `&name=${encodeURIComponent(name)}` : ''}${project ? `&projectKeyOrId=${encodeURIComponent(project)}` : ''}`;
+      const r = await req(`${jira.base(cfg)}/rest/agile/1.0/board?${q}`, H);
+      for (const b of r.values || []) {
+        out.push({ id: b.id, name: b.name, type: b.type, project: b.location?.projectKey || '', projectName: b.location?.projectName || b.location?.displayName || '' });
+      }
+      if (r.isLast !== false || !(r.values || []).length) break;
+    }
+    return out;
+  },
+  async boardIssues(cfg, kind, boardId, jql, max = 50) {
+    const fields = 'summary,status,issuetype,assignee,priority,updated,parent';
+    const r = await req(`${jira.base(cfg)}/rest/agile/1.0/board/${boardId}/issue?jql=${encodeURIComponent(jql)}&fields=${fields}&maxResults=${max}`, { headers: jira.headers(cfg, kind) });
+    return r.issues || [];
   },
   async assignMe(cfg, kind, key) {
     const u = await req(`${jira.base(cfg)}/rest/api/2/myself`, { headers: jira.headers(cfg, kind) });
@@ -697,19 +718,34 @@ function jiraCfg(profileId) {
 }
 
 // Tareas de Jira para la barra lateral. mode: 'unassigned' | 'mine'. projects: claves de proyecto (PEGA, AMP…).
-async function jiraSearch(profileId, { mode = 'unassigned', projects = [], max = 50 } = {}) {
+async function jiraSearch(profileId, { mode = 'unassigned', board, sprintOnly = false, max = 50 } = {}) {
   const j = jiraCfg(profileId);
   if (!j) return { connected: false, issues: [] };
-  const keys = [...new Set(projects.map(x => String(x).toUpperCase()).filter(x => /^[A-Z][A-Z0-9_]{0,19}$/.test(x)))];
-  const proj = keys.length ? `project in (${keys.join(',')}) AND ` : '';
+  const id = Number(board);
+  if (!Number.isInteger(id) || id <= 0) return { connected: true, needsBoard: true, issues: [] };
   const who = mode === 'mine' ? 'assignee = currentUser()' : 'assignee is EMPTY';
-  const jql = `${proj}${who} AND statusCategory != Done ORDER BY priority DESC, updated DESC`;
+  const jql = `${who} AND statusCategory != Done${sprintOnly ? ' AND sprint in openSprints()' : ''} ORDER BY priority DESC, updated DESC`;
   try {
-    return { connected: true, jql, issues: await jira.search(j.cfg, j.kind, jql, Math.min(100, max)) };
+    const issues = await jira.boardIssues(j.cfg, j.kind, id, jql, Math.min(100, max));
+    return { connected: true, jql, issues: issues.map(i => jira.brief(j.cfg, i)) };
   } catch (e) {
-    if (keys.length && e.status === 400) throw new Error(`Jira no reconoce alguno de estos proyectos: ${keys.join(', ')}. Revisa los proyectos de la sección Jira.`);
+    if (e.status === 404) throw new Error('No se encontró el tablero o no tienes acceso. Elige otro con el engranaje de la sección Jira.');
+    if (sprintOnly && e.status === 400) throw new Error('Este tablero no usa sprints: desmarca "Solo el sprint activo".');
     throw e;
   }
+}
+
+async function jiraBoards(profileId, { name, projects = [] } = {}) {
+  const j = jiraCfg(profileId);
+  if (!j) throw new Error('Jira no está conectado en este perfil.');
+  const q = String(name || '').trim();
+  const keys = projects.filter(x => /^[A-Z][A-Z0-9_]{0,19}$/.test(x)).slice(0, 4);
+  let list;
+  if (q) list = await jira.boards(j.cfg, j.kind, { name: q });
+  else if (keys.length) list = (await Promise.all(keys.map(k => jira.boards(j.cfg, j.kind, { project: k }).catch(() => [])))).flat();
+  if (!list?.length && !q) list = await jira.boards(j.cfg, j.kind, {});
+  const seen = new Set();
+  return list.filter(b => !seen.has(b.id) && seen.add(b.id));
 }
 
 async function jiraAssignMe(profileId, key) {
@@ -767,4 +803,4 @@ async function prRequestCopilot(profileId, remote, number) {
   try { await requestCopilotApi(cfg, repo, number); return { ok: true }; } catch (e) { return { fallback: { repoArg }, error: e.message }; }
 }
 
-module.exports = { jiraAttachment, jiraSearch, jiraAssignMe, _COMMENTS: COMMENTS, _jiraWikiToMd: jiraWikiToMd, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };
+module.exports = { jiraAttachment, jiraSearch, jiraBoards, jiraAssignMe, _COMMENTS: COMMENTS, _jiraWikiToMd: jiraWikiToMd, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };

@@ -14,20 +14,20 @@ function jiraGuessProjects(d) {
   return [...count].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([p]) => p);
 }
 const jiraCfgOf = t => ((settings.jira ||= {})[t.path] ||= {});
-const jiraProjects = t => { const c = jiraCfgOf(t); return c.projects || (c.projects = jiraGuessProjects(t.data)); };
 
 async function loadJira(t = tab(), force = false) {
   if (!t?.data) return;
   if (!force && t.jira && (t.jira.state === 'loading' || Date.now() - t.jira.at < 180e3)) return;
-  const mode = jiraCfgOf(t).mode || 'unassigned';
-  const prev = t.jira?.mode === mode ? t.jira.data : null;
-  t.jira = { state: 'loading', at: Date.now(), data: prev, mode };
+  const cfg = jiraCfgOf(t), mode = cfg.mode || 'unassigned';
+  const sig = `${mode}|${cfg.board?.id || ''}|${cfg.sprintOnly ? 1 : 0}`;
+  const prev = t.jira?.mode === sig ? t.jira.data : null;
+  t.jira = { state: 'loading', at: Date.now(), data: prev, mode: sig };
   if (t === tab()) renderSidebar();
   try {
-    const data = await window.api.jiraSearch(state.profileId, { mode, projects: jiraProjects(t) });
-    t.jira = { state: 'ok', at: Date.now(), data, mode };
+    const data = await window.api.jiraSearch(state.profileId, { mode, board: cfg.board?.id, sprintOnly: !!cfg.sprintOnly });
+    t.jira = { state: 'ok', at: Date.now(), data, mode: sig };
   } catch (e) {
-    t.jira = { state: 'error', at: Date.now(), error: cleanErr(e), data: prev, mode };
+    t.jira = { state: 'error', at: Date.now(), error: cleanErr(e), data: prev, mode: sig };
   }
   if (t === tab()) renderSidebar();
 }
@@ -43,7 +43,7 @@ function jiraSection() {
   const mode = cfg.mode || 'unassigned';
   const all = st?.data?.issues || [];
   const list = all.filter(i => !searchText || `${i.key} ${i.summary} ${i.type || ''} ${i.status || ''}`.toLowerCase().includes(searchText));
-  const btns = `<button class="sec-btn" data-jira-cfg title="Proyectos de Jira de este repositorio">${icon('gear', 13)}</button>
+  const btns = `<button class="sec-btn" data-jira-cfg title="Elegir el tablero de Jira de este repositorio">${icon('gear', 13)}</button>
     <button class="sec-btn" data-jira-reload title="Recargar tareas de Jira">${icon('refresh', 13)}</button>`;
   const sec = section('jira', 'Jira', 'ticket', st?.data?.connected ? list.length : st?.data ? '' : '…', box => {
     const msg = (html, onClick, cls = '') => {
@@ -54,17 +54,20 @@ function jiraSection() {
     if (st?.data && !st.data.connected) {
       return msg(`${icon('plus', 12)} Conectar <b>Jira</b> en el perfil "${esc(profile()?.name || '')}" para ver las tareas`, () => integrationsDialog(state.profileId, 'jira-cloud'), 'pr-connect');
     }
+    if (!cfg.board) {
+      return msg(`${icon('ticket', 12)} <b>Elige el tablero de Jira</b> de este repositorio para ver sus tareas`, () => jiraBoardDlg(t), 'pr-connect');
+    }
     const bar = h(`<div class="jr-bar"><button data-m="unassigned">Sin asignar</button><button data-m="mine">Mías</button>
-      <span class="jr-proj" title="Proyectos de Jira (clic para cambiar)">${esc(jiraProjects(t).join(', ') || 'todos los proyectos')}</span></div>`);
+      <span class="jr-proj" title="Tablero: ${esc(cfg.board.name)}${cfg.sprintOnly ? ' (sprint activo)' : ''} — clic para cambiar">${esc(cfg.board.name)}${cfg.sprintOnly ? ' · sprint' : ''}</span></div>`);
     $$('[data-m]', bar).forEach(b => {
       b.classList.toggle('on', b.dataset.m === mode);
       b.onclick = e => { e.stopPropagation(); if (cfg.mode === b.dataset.m) return; cfg.mode = b.dataset.m; persist(); loadJira(t, true); };
     });
-    $('.jr-proj', bar).onclick = () => jiraProjectsDlg(t);
+    $('.jr-proj', bar).onclick = () => jiraBoardDlg(t);
     box.appendChild(bar);
     if (!st || (st.state === 'loading' && !st.data)) return msg('Cargando tareas…');
     if (st.state === 'error') msg(`${esc(st.error)}<br><u>Reintentar</u>`, () => loadJira(t, true), 'pr-err');
-    if (st.data && !all.length && st.state !== 'error') msg(mode === 'mine' ? 'No tienes tareas abiertas.' : 'No hay tareas sin asignar.');
+    if (st.data && !all.length && st.state !== 'error') msg(mode === 'mine' ? 'No tienes tareas abiertas en este tablero.' : 'No hay tareas sin asignar en este tablero.');
     for (const i of list) {
       const br = branchForKey(d, i.key);
       const bug = JIRA_BUG.test(i.type || '');
@@ -91,7 +94,7 @@ function jiraSection() {
     }
   }, btns);
   $('[data-jira-reload]', sec).onclick = e => { e.stopPropagation(); loadJira(t, true); };
-  $('[data-jira-cfg]', sec).onclick = e => { e.stopPropagation(); jiraProjectsDlg(t); };
+  $('[data-jira-cfg]', sec).onclick = e => { e.stopPropagation(); jiraBoardDlg(t); };
   return sec;
 }
 
@@ -121,18 +124,54 @@ async function openJiraCard(key) {
   } catch (e) { toast(cleanErr(e), 'err'); }
 }
 
-function jiraProjectsDlg(t) {
+// Elegir el tablero de Jira de este repositorio (solo se ven las tareas de ese tablero).
+function jiraBoardDlg(t) {
   const cfg = jiraCfgOf(t);
   const guess = jiraGuessProjects(t.data);
-  const dlg = h(`<form class="dialog"><h3>${icon('ticket', 18)} Proyectos de Jira de este repositorio</h3>
-    <label>Claves de proyecto, separadas por comas</label><input type="text" name="p" spellcheck="false" value="${esc((cfg.projects || []).join(', '))}" placeholder="Ej.: PEGA, PEGGAP"/>
-    <div class="note" style="margin-top:8px">Detectados en las ramas y commits: <b>${esc(guess.join(', ') || 'ninguno')}</b>. Déjalo vacío para buscar en todos los proyectos.</div>
-    <div class="actions"><button type="button" class="secondary" data-cancel>Cancelar</button><button type="submit" class="primary">Guardar</button></div></form>`);
+  let boards = [], sel = cfg.board || null, timer = 0;
+  const dlg = h(`<form class="dialog jbd-dlg"><h3>${icon('ticket', 18)} Tablero de Jira de este repositorio</h3>
+    <div class="note">Solo se mostrarán las tareas del tablero que elijas para <b>${esc(t.path.split(/[\\/]/).pop())}</b>.</div>
+    <div class="jbd-search">${icon('search', 14)}<input type="text" name="q" spellcheck="false" placeholder="Buscar tablero por nombre…"/></div>
+    <div class="jbd-list"><div class="side-empty">Cargando tableros…</div></div>
+    <label class="check"><input type="checkbox" name="sprint" ${cfg.sprintOnly ? 'checked' : ''}/> Solo el sprint activo (tableros Scrum)</label>
+    <div class="actions">${cfg.board ? '<button type="button" class="secondary" data-clear>Quitar tablero</button>' : ''}<span class="grow"></span>
+      <button type="button" class="secondary" data-cancel>Cancelar</button><button type="submit" class="primary">Usar este tablero</button></div></form>`);
   const close = openModal(dlg);
+  const list = $('.jbd-list', dlg), q = dlg.elements.q, sprint = dlg.elements.sprint;
   $('[data-cancel]', dlg).onclick = () => close();
+  const clr = $('[data-clear]', dlg);
+  if (clr) clr.onclick = () => { delete cfg.board; persist(); close(); loadJira(t, true); };
+  const draw = () => {
+    list.innerHTML = '';
+    if (!boards.length) { list.appendChild(h(`<div class="side-empty">${q.value.trim() ? 'Ningún tablero coincide.' : 'No hay tableros visibles con tu usuario.'}</div>`)); return; }
+    for (const b of boards) {
+      const el = h(`<div class="jbd-item ${sel?.id === b.id ? 'on' : ''}"><span class="jbd-type ${esc(b.type || '')}">${esc(b.type === 'scrum' ? 'Scrum' : b.type === 'kanban' ? 'Kanban' : b.type || '')}</span>
+        <b>${esc(b.name)}</b><span class="jbd-proj">${esc([b.project, b.projectName].filter(Boolean).join(' · '))}</span></div>`);
+      el.onclick = () => { sel = b; if (b.type !== 'scrum') sprint.checked = false; sprint.disabled = b.type !== 'scrum'; draw(); };
+      el.ondblclick = () => dlg.requestSubmit();
+      list.appendChild(el);
+    }
+  };
+  const fetchBoards = async () => {
+    const name = q.value.trim();
+    try {
+      const r = await window.api.jiraBoards(state.profileId, { name, projects: name ? [] : guess });
+      if (q.value.trim() !== name) return;
+      boards = r;
+      if (sel && !boards.some(b => b.id === sel.id) && !name) boards.unshift(sel);
+      draw();
+    } catch (e) { list.innerHTML = `<div class="side-empty pr-err">${esc(cleanErr(e))}</div>`; }
+  };
+  q.oninput = () => { clearTimeout(timer); timer = setTimeout(fetchBoards, 350); };
+  q.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); fetchBoards(); } };
+  sprint.disabled = sel ? sel.type !== 'scrum' : false;
+  fetchBoards();
+  setTimeout(() => q.focus(), 30);
   dlg.onsubmit = e => {
     e.preventDefault();
-    cfg.projects = dlg.elements.p.value.split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
+    if (!sel) { list.prepend(h('<div class="side-empty pr-err">Elige un tablero de la lista.</div>')); return; }
+    cfg.board = { id: sel.id, name: sel.name, type: sel.type, project: sel.project };
+    cfg.sprintOnly = sprint.checked && sel.type === 'scrum';
     persist(); close(); loadJira(t, true);
   };
 }
