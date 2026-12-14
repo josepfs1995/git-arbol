@@ -49,7 +49,7 @@ Usa el `git` que ya tienes instalado: no cambia tu configuración ni tus reposit
 ### Pull requests e integraciones
 - **Integraciones por perfil**: GitHub, GitHub Enterprise, GitLab, Bitbucket, Azure DevOps y Jira. Cada perfil tiene sus propias cuentas, pestañas y autor de commits.
 - **Pull requests abiertos**: los tuyos, los asignados y los que esperan tu revisión, con su descripción, archivos y diferencias.
-- **Tarjetas de Jira**: clic en la clave de una tarea (en un commit o en un PR) para ver su descripción, datos y últimos comentarios.
+- **Tarjetas de Jira**: clic en la clave de una tarea (en un commit o en un PR) para ver su descripción con formato, las imágenes adjuntas (ampliables), los demás adjuntos, sus datos y los últimos comentarios.
 - **Explicar rama con IA**: resume todos los commits de una rama respecto a su base (resumen, cambios principales y puntos a revisar). Desde el clic derecho en una rama o el menú de IA.
 - **Contexto de Jira para la IA**: al explicar un commit o una rama, si mencionan una tarea de Jira, la IA recibe su descripción y añade un apartado *Relación con Jira* (qué cubre y qué parece faltar).
 - **Conversación del PR**: comentarios generales, revisiones (aprobó / solicitó cambios) e hilos en el código con el fragmento comentado, respuestas y estado resuelto; clic en el archivo para ver su diff.

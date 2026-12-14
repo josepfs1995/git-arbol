@@ -491,7 +491,7 @@ function jiraPrompt(jira) {
   return '\n\nTAREAS DE JIRA RELACIONADAS (lo que se pidió):\n' + jira.map(i => [
     `[${i.key}] ${i.summary || ''} (${[i.type, i.status].filter(Boolean).join(', ')})`,
     i.parent ? `Épica/padre: ${i.parent.key} ${i.parent.summary || ''}` : '',
-    i.description ? `Descripción:\n${cut(i.description, 3000)}` : 'Sin descripción.',
+    i.description ? `Descripción:\n${cut(i.description.replace(/\[\[jira-(?:img|file):([0-9a-f]+)\]\]/g, (_, x) => `(adjunto: ${Buffer.from(x, 'hex').toString()})`), 3000)}` : 'Sin descripción.',
   ].filter(Boolean).join('\n')).join('\n\n');
 }
 const JIRA_RULE = ' Si se dan tareas de Jira, añade al final un apartado "**Relación con Jira**" que explique en 2-4 viñetas qué parte de lo pedido cubren estos cambios y qué parece faltar o diferir; no inventes requisitos que no estén en la tarea.';
@@ -1249,6 +1249,7 @@ ipcMain.handle('pr:copilot', async (_e, pid, dir, n) => {
   }
 });
 ipcMain.handle('jira:issues', (_e, pid, keys) => integ.jiraIssues(pid, keys));
+ipcMain.handle('jira:attachment', (_e, pid, id) => integ.jiraAttachment(pid, String(id)));
 ipcMain.handle('git:globalIdentity', async () => {
   const get = k => git(process.cwd(), ['config', '--global', k]).then(s => s.trim()).catch(() => '');
   return { name: await get('user.name'), email: await get('user.email') };

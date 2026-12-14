@@ -469,13 +469,16 @@ async function requestCopilotApi(cfg, repo, n) {
 function jiraWikiToMd(t) {
   if (!t) return '';
   const blocks = [];
-  t = t.replace(/\r\n/g, '\n')
+  t = t.replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ')
+    // Jira Cloud envuelve los estilos pegados a texto con llaves: {*}negrita{*}, {_}cursiva{_}.
+    .replace(/\{([*_+^~-])\}([^\n]*?)\{\1\}/g, (_, k, x) => (k === '+' || k === '^' || k === '~' ? x : k + x + k))
+    .replace(/\{[*_+^~-]\}/g, '')
     .replace(/\{(code|noformat)(?::[^}]*)?\}([\s\S]*?)\{\1\}/g, (_, _k, code) => { blocks.push(code.replace(/^\n|\n$/g, '')); return `\u0000${blocks.length - 1}\u0000`; });
   t = t.split('\n').map(l => l
-    .replace(/^(#+)\s+/, (_, s) => '  '.repeat(s.length - 1) + '1. ')
+    .replace(/^\s*(#+)\s+/, (_, s) => '  '.repeat(s.length - 1) + '1. ')
     .replace(/^h([1-6])\.\s+/, (_, n) => '#'.repeat(Number(n)) + ' ')
     .replace(/^bq\.\s+/, '> ')
-    .replace(/^(\*+)\s+/, (_, s) => '  '.repeat(s.length - 1) + '- ')
+    .replace(/^\s*([*-]+)\s+(?=\S)/, (_, s) => '  '.repeat(s.length - 1) + '- ')
     .replace(/^\|\|(.*)\|\|$/, (_, c) => '| ' + c.split('||').map(x => `**${x.trim()}**`).join(' | ') + ' |')
   ).join('\n')
     .replace(/\{\{([^}]+)\}\}/g, '`$1`')
@@ -484,8 +487,11 @@ function jiraWikiToMd(t) {
     .replace(/\[([^|\]\n]+)\|(https?:\/\/[^\]\s]+)[^\]]*\]/g, '[$1]($2)')
     .replace(/\[(https?:\/\/[^\]\s|]+)\]/g, '$1')
     .replace(/\[~([^\]]+)\]/g, '@$1')
-    .replace(/!([^!\n|]+\.(?:png|jpe?g|gif|bmp|svg|webp))(?:\|[^!]*)?!/gi, '_(imagen: $1)_')
+    // Imágenes y adjuntos: marcador con el nombre en hexadecimal (la app los sustituye por el archivo real).
+    .replace(/!([^!\n|]+\.(?:png|jpe?g|gif|bmp|svg|webp))(?:\|[^!]*)?!/gi, (_, n) => `\n[[jira-img:${Buffer.from(n.trim()).toString('hex')}]]\n`)
+    .replace(/\[\^([^\]\n]+)\]/g, (_, n) => `[[jira-file:${Buffer.from(n.trim()).toString('hex')}]]`)
     .replace(/\{color(?::[^}]*)?\}/g, '').replace(/\{panel(?::[^}]*)?\}/g, '').replace(/\{quote\}/g, '')
+    .split('\n').filter(l => !/^\s*\*{1,4}\s*$/.test(l)).join('\n')
     .replace(/\n{3,}/g, '\n\n');
   return t.replace(/\u0000(\d+)\u0000/g, (_, i) => '\n```\n' + blocks[Number(i)] + '\n```\n').trim();
 }
@@ -500,7 +506,7 @@ const jira = {
   },
   // Se usa la API v2 también en Cloud: devuelve la descripción en formato wiki (texto), más fácil de mostrar que ADF.
   async issue(cfg, kind, key) {
-    const fields = 'summary,status,issuetype,assignee,reporter,priority,description,labels,components,fixVersions,parent,created,updated,comment';
+    const fields = 'summary,status,issuetype,assignee,reporter,priority,description,labels,components,fixVersions,parent,created,updated,comment,attachment';
     const i = await req(`${jira.base(cfg)}/rest/api/2/issue/${encodeURIComponent(key)}?fields=${fields}`, { headers: jira.headers(cfg, kind) });
     const f = i.fields || {};
     const comments = (f.comment?.comments || []).slice(-5).map(c => ({ author: c.author?.displayName, date: c.created, body: jiraWikiToMd(c.body || '') }));
@@ -511,6 +517,9 @@ const jira = {
       parent: f.parent ? { key: f.parent.key, summary: f.parent.fields?.summary } : null,
       created: f.created, updated: f.updated, description: jiraWikiToMd(typeof f.description === 'string' ? f.description : ''),
       comments, commentCount: f.comment?.total || 0, url: `${jira.base(cfg)}/browse/${i.key}`,
+      attachments: (f.attachment || []).map(a => ({
+        id: String(a.id), name: a.filename, mime: a.mimeType, size: a.size, created: a.created, author: a.author?.displayName, _content: a.content,
+      })),
     };
   },
 };
@@ -653,7 +662,28 @@ async function jiraIssues(profileId, keys) {
     issueCache.set(ck, { v, at: Date.now() });
     return v;
   }));
-  return { connected: true, issues: issues.filter(Boolean) };
+  for (const v of issues) for (const a of v?.attachments || []) if (a._content) attUrls.set(`${profileId}:${a.id}`, { url: a._content, mime: a.mime, size: a.size, kind });
+  return { connected: true, issues: issues.filter(Boolean).map(v => (v.attachments ? { ...v, attachments: v.attachments.map(({ _content, ...a }) => a) } : v)) };
+}
+
+// Descarga un adjunto ya listado por jiraIssues (solo esos: no se aceptan URL del renderer). Devuelve un data: URL.
+const attUrls = new Map(), attCache = new Map();
+async function jiraAttachment(profileId, id) {
+  const ck = `${profileId}:${id}`, a = attUrls.get(ck);
+  if (!a) throw new Error('Adjunto desconocido.');
+  if (a.size > 15 * 1024 * 1024) throw new Error('El adjunto es demasiado grande para mostrarlo.');
+  if (attCache.has(ck)) return attCache.get(ck);
+  const all = load()[profileId] || {};
+  const cfg = withSecrets(all[a.kind]);
+  if (!cfg?.token) throw new Error('Jira no está conectado en este perfil.');
+  const res = await fetch(a.url, { headers: { 'User-Agent': 'git-arbol', ...jira.headers(cfg, a.kind) }, signal: AbortSignal.timeout(30000) });
+  if (!res.ok) throw new Error(`Jira respondió ${res.status} al descargar el adjunto.`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  const mime = (res.headers.get('content-type') || a.mime || 'application/octet-stream').split(';')[0].trim();
+  const url = `data:${mime};base64,${buf.toString('base64')}`;
+  if (attCache.size > 40) attCache.delete(attCache.keys().next().value);
+  attCache.set(ck, url);
+  return url;
 }
 
 function githubToken(profileId) {
@@ -682,4 +712,4 @@ async function prRequestCopilot(profileId, remote, number) {
   try { await requestCopilotApi(cfg, repo, number); return { ok: true }; } catch (e) { return { fallback: { repoArg }, error: e.message }; }
 }
 
-module.exports = { _COMMENTS: COMMENTS, _jiraWikiToMd: jiraWikiToMd, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };
+module.exports = { jiraAttachment, _COMMENTS: COMMENTS, _jiraWikiToMd: jiraWikiToMd, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };

@@ -550,25 +550,107 @@ function commentsSection(t, pr, baseRef, headRef) {
 // Tarjeta de Jira (descripción, datos y últimos comentarios)
 // ======================================================================
 function jiraCard(i) {
-  const when = d => (d ? `${relDate(new Date(d).getTime())} · ${fmtDate(new Date(d).getTime())}` : '');
-  const meta = [
-    ['Tipo', i.type], ['Estado', i.status], ['Prioridad', i.priority], ['Asignado', i.assignee || 'Sin asignar'], ['Informador', i.reporter],
-    ['Padre', i.parent ? `${i.parent.key} · ${i.parent.summary || ''}` : ''], ['Componentes', i.components?.join(', ')],
-    ['Versiones', i.fixVersions?.join(', ')], ['Etiquetas', i.labels?.join(', ')], ['Actualizada', when(i.updated)],
-  ].filter(([, v]) => v);
+  const when = d => (d ? relDate(new Date(d).getTime()) : '');
+  const full = d => (d ? fmtDate(new Date(d).getTime()) : '');
+  const hexName = x => new TextDecoder().decode(Uint8Array.from((x.match(/../g) || []).map(b => parseInt(b, 16))));
+  const size = n => (n == null ? '' : n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+  const atts = i.attachments || [];
+  const byName = new Map(atts.map(a => [a.name, a]));
+  const isImg = a => /^image\//.test(a.mime || '') || /\.(png|jpe?g|gif|bmp|webp|svg)$/i.test(a.name);
+  const used = new Set();
+  // Markdown de Jira → HTML, con las imágenes y adjuntos en su sitio.
+  const body = md => markdown(md)
+    .replace(/\[\[jira-img:([0-9a-f]+)\]\]/g, (_, x) => {
+      const n = hexName(x), a = byName.get(n);
+      if (a) used.add(a.id);
+      return `<figure class="jc-fig" data-att="${esc(a?.id || '')}"><div class="jc-ph">${a ? 'Cargando imagen…' : 'Imagen no disponible'}</div><figcaption>${esc(n)}</figcaption></figure>`;
+    })
+    .replace(/\[\[jira-file:([0-9a-f]+)\]\]/g, (_, x) => {
+      const n = hexName(x), a = byName.get(n);
+      if (a) used.add(a.id);
+      return `<a class="jc-fref" data-file="${esc(a?.id || '')}">${icon('file', 12)}${esc(n)}</a>`;
+    });
+  const initials = n => esc((n || '?').split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase());
+  const person = (label, name) => `<div class="jc-person"><span class="jc-av ${name ? '' : 'none'}">${name ? initials(name) : '?'}</span>
+    <div><span>${label}</span><b>${esc(name || 'Sin asignar')}</b></div></div>`;
+  const chips = (label, list) => (list?.length ? `<div class="jc-chips"><span>${label}</span>${list.map(x => `<em>${esc(x)}</em>`).join('')}</div>` : '');
+  const prio = (i.priority || '').toLowerCase();
+  const prioCls = /highest|blocker|crit|urgent|muy alta/.test(prio) ? 'p-crit' : /high|alta/.test(prio) ? 'p-high' : /low|baja/.test(prio) ? 'p-low' : 'p-med';
+
+  const desc = i.description ? body(i.description) : '<i class="jc-none">Sin descripción</i>';
+  const comments = (i.comments || []).map(c => `<div class="jc-com"><span class="jc-av sm">${initials(c.author)}</span><div class="jc-com-b">
+      <div class="jc-com-h"><b>${esc(c.author || '')}</b><span title="${esc(full(c.date))}">${esc(when(c.date))}</span></div><div class="md">${body(c.body)}</div></div></div>`).join('');
+  const rest = atts.filter(a => !used.has(a.id));
   const dlg = h(`<div class="dialog jc-dlg">
-    <div class="fh-top"><h3><span class="jira ${esc(i.statusColor || '')}"><b>${esc(i.key)}</b><span class="js">${esc(i.status || '')}</span></span>${esc(i.summary || '')}</h3>
-      <button class="dt-x" data-x>${icon('close', 16)}</button></div>
-    <div class="jc-body"><div class="jc-meta">${meta.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div>
-      <div class="pr-sec-h">Descripción</div><div class="md jc-desc">${i.description ? markdown(i.description) : '<i style="color:var(--text-3)">Sin descripción</i>'}</div>
-      ${i.comments?.length ? `<div class="pr-sec-h">Últimos comentarios (${i.comments.length} de ${i.commentCount})</div>
-        ${i.comments.map(c => `<div class="pc-thread"><div class="pc-c"><div class="pc-h"><b>${esc(c.author || '')}</b><span class="pc-when">${esc(when(c.date))}</span></div>
-          <div class="md">${markdown(c.body)}</div></div></div>`).join('')}` : ''}</div>
-    <div class="actions"><button class="secondary" data-copy>${icon('file', 14)} Copiar clave</button><button class="primary" data-open>${icon('external', 14)} Abrir en Jira</button></div></div>`);
+    <div class="jc-head">
+      <div class="jc-top"><span class="jira ${esc(i.statusColor || '')}"><b>${esc(i.key)}</b><span class="js">${esc(i.status || '')}</span></span>
+        ${i.type ? `<span class="jc-type">${esc(i.type)}</span>` : ''}${i.priority ? `<span class="jc-prio ${prioCls}">${esc(i.priority)}</span>` : ''}
+        <span class="grow"></span><span class="jc-upd" title="${esc(full(i.updated))}">Actualizada ${esc(when(i.updated))}</span>
+        <button class="dt-x" data-x title="Cerrar">${icon('close', 16)}</button></div>
+      <h2 class="jc-title">${esc(i.summary || '')}</h2>
+      ${i.parent ? `<div class="jc-parent">Pertenece a <b>${esc(i.parent.key)}</b> · ${esc(i.parent.summary || '')}</div>` : ''}
+    </div>
+    <div class="jc-body">
+      <div class="jc-side">${person('Asignado', i.assignee)}${person('Informador', i.reporter)}
+        ${chips('Versiones', i.fixVersions)}${chips('Componentes', i.components)}${chips('Etiquetas', i.labels)}
+        ${i.created ? `<div class="jc-chips"><span>Creada</span><small>${esc(full(i.created))}</small></div>` : ''}</div>
+      <div class="jc-main">
+        <section><div class="jc-sec">Descripción</div><div class="md jc-desc">${desc}</div></section>
+        ${rest.length ? `<section><div class="jc-sec">${rest.length < atts.length ? 'Otros adjuntos' : 'Adjuntos'} (${rest.length})</div><div class="jc-gallery">${rest.map(a => isImg(a)
+          ? `<figure class="jc-fig thumb" data-att="${esc(a.id)}"><div class="jc-ph">…</div><figcaption>${esc(a.name)}</figcaption></figure>`
+          : `<a class="jc-fileitem" data-file="${esc(a.id)}">${icon('file', 16)}<span><b>${esc(a.name)}</b><small>${esc(size(a.size))}${a.author ? ' · ' + esc(a.author) : ''}</small></span></a>`).join('')}</div></section>` : ''}
+        ${comments ? `<section><div class="jc-sec">Comentarios <small>(últimos ${i.comments.length} de ${i.commentCount})</small></div>${comments}</section>` : ''}
+      </div>
+    </div>
+    <div class="actions"><span class="jc-hint">Clic en una imagen para verla en grande</span><span class="grow"></span>
+      <button class="secondary" data-copy>${icon('file', 14)} Copiar clave</button><button class="primary" data-open>${icon('external', 14)} Abrir en Jira</button></div></div>`);
   const close = openModal(dlg);
   $('[data-x]', dlg).onclick = () => close();
   $('[data-copy]', dlg).onclick = () => { navigator.clipboard.writeText(i.key); toast(`${i.key} copiado`, 'ok'); };
   $('[data-open]', dlg).onclick = () => window.api.openExternal(i.url);
+  if (!$('.jc-fig', dlg)) $('.jc-hint', dlg).remove();
+  setTimeout(() => { $('.jc-main', dlg).scrollTop = 0; }, 30);
+
+  // Imágenes: se descargan desde Jira con la sesión del perfil.
+  const load = id => window.api.jiraAttachment(state.profileId, id);
+  $$('.jc-fig[data-att]', dlg).forEach(fig => {
+    const id = fig.dataset.att;
+    if (!id) return;
+    load(id).then(src => {
+      const img = document.createElement('img');
+      img.src = src; img.alt = byName.get(fig.querySelector('figcaption')?.textContent)?.name || '';
+      img.onclick = () => lightbox(src, fig.querySelector('figcaption')?.textContent || '');
+      $('.jc-ph', fig).replaceWith(img);
+    }).catch(e => { $('.jc-ph', fig).textContent = cleanErr(e); });
+  });
+  $$('[data-file]', dlg).forEach(el => {
+    el.onclick = async () => {
+      const a = atts.find(x => x.id === el.dataset.file);
+      if (!a) return window.api.openExternal(i.url);
+      try {
+        const src = await load(a.id);
+        if (isImg(a)) return lightbox(src, a.name);
+        const link = document.createElement('a');
+        link.href = src; link.download = a.name; link.click();
+      } catch (e) { toast(cleanErr(e), 'err'); }
+    };
+  });
+
+  function lightbox(src, name) {
+    const lb = h(`<div class="jc-lb"><div class="jc-lb-bar"><span>${esc(name)}</span><span class="grow"></span>
+      <button data-zoom>Tamaño real</button><button data-save>Guardar</button><button data-close>${icon('close', 16)}</button></div>
+      <div class="jc-lb-img"><img></div></div>`);
+    $('img', lb).src = src;
+    const off = () => { lb.remove(); window.removeEventListener('keydown', onKey, true); };
+    const onKey = e => { if (e.key === 'Escape') { e.stopImmediatePropagation(); e.preventDefault(); off(); } };
+    window.addEventListener('keydown', onKey, true);
+    $('[data-close]', lb).onclick = off;
+    $('.jc-lb-img', lb).onclick = e => { if (e.target.tagName !== 'IMG') off(); };
+    $('[data-zoom]', lb).onclick = e => { lb.classList.toggle('real'); e.target.textContent = lb.classList.contains('real') ? 'Ajustar' : 'Tamaño real'; };
+    $('img', lb).ondblclick = () => $('[data-zoom]', lb).click();
+    $('[data-save]', lb).onclick = () => { const a = document.createElement('a'); a.href = src; a.download = name || 'imagen.png'; a.click(); };
+    dlg.appendChild(lb);
+  }
 }
 
 // Claves de Jira en unos textos → datos de las incidencias (para la IA). Vacío si el perfil no tiene Jira.
