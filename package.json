@@ -1,11 +1,11 @@
 {
   "name": "git-arbol",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "Cliente Git de escritorio para Windows: árbol de commits, pestañas, diferencias, pull requests e IA",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-packager . GitArbol --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=build/icon.ico --app-version=1.0.10 --win32metadata.ProductName=\"Git Arbol\" --win32metadata.FileDescription=\"Git Arbol\" --ignore=\"^/dist\" --ignore=\"^/build/make-icon.js\" --ignore=\"^/docs\" --ignore=\"^/README.md\" --ignore=\"\\.stackdump$\""
+    "dist": "electron-packager . GitArbol --platform=win32 --arch=x64 --out=dist --overwrite --asar --icon=build/icon.ico --app-version=1.0.11 --win32metadata.ProductName=\"Git Arbol\" --win32metadata.FileDescription=\"Git Arbol\" --ignore=\"^/dist\" --ignore=\"^/build/make-icon.js\" --ignore=\"^/docs\" --ignore=\"^/README.md\" --ignore=\"\\.stackdump$\""
   },
   "devDependencies": {
     "@electron/packager": "^18.4.4",

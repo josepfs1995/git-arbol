@@ -873,9 +873,34 @@ function renderWip() {
   ti.onkeydown = e => { if (e.key === 'Enter' && e.ctrlKey) btn.click(); };
   de.onkeydown = ti.onkeydown;
   btn.onclick = async () => {
-    btn.disabled = true;
-    const ok = await run('commit', { title: ti.value, description: de.value, stageAll }, 'Commit creado');
+    if (btn.dataset.busy) return;
+    btn.dataset.busy = '1'; btn.disabled = true;
+    const args = { title: ti.value, description: de.value, stageAll };
+    let ok;
+    try {
+      // Hooks de Husky.Net: si falta restaurar las herramientas de dotnet del repo, se ofrece hacerlo y reintentar.
+      await window.api.action(t.path, 'commit', args);
+      ok = true;
+      toast('Commit creado', 'ok');
+    } catch (e) {
+      const msg = cleanErr(e);
+      if (/dotnet tool restore/i.test(msg) && await confirmDialog('Falta restaurar las herramientas de .NET',
+        'El hook de commit de este repositorio usa Husky.Net, una herramienta local de dotnet que aún no está restaurada en tu equipo.\n\n'
+        + 'Git Árbol puede ejecutar "dotnet tool restore" en la carpeta del repositorio (solo descarga las herramientas declaradas en .config/dotnet-tools.json; no cambia archivos del proyecto) y reintentar el commit.',
+        'Restaurar y reintentar')) {
+        try {
+          toast('Ejecutando dotnet tool restore…');
+          await window.api.action(t.path, 'dotnetToolRestore', {});
+          await window.api.action(t.path, 'commit', { ...args, stageAll: false });
+          ok = true;
+          toast('Herramientas restauradas y commit creado', 'ok');
+        } catch (e2) { toast(cleanErr(e2), 'err'); }
+      } else toast(msg, 'err');
+    }
+    delete btn.dataset.busy;
+    await refresh(t);
     if (ok) { t.draft = { title: '', description: '' }; t.selected = null; closeDiff(); renderAll(); }
+    else upd();
   };
   $('.ai-switch', box).onclick = e => aiMenu(e);
   $('[data-ai]', box).onclick = async e => {
@@ -1065,7 +1090,11 @@ function branchMenu(e, ref) {
   const isCur = r.kind === 'L' && r.local?.current;
   const hash = r.kind === 'L' ? r.local?.hash : r.remote?.hash;
   const items = [{ head: r.name }];
-  if (r.kind === 'L' && r.local?.jira) items.push([icon('ticket', 14) + `Ver tarea de Jira ${r.local.jira}`, () => openJiraCard(r.local.jira)], '-');
+  if (r.kind === 'L' && r.local?.jira) {
+    items.push([icon('ticket', 14) + `Ver tarea de Jira ${r.local.jira}`, () => openJiraCard(r.local.jira)]);
+    if (r.local.current) items.push([icon('sparkle', 14) + `Atender ${r.local.jira} con IA…`, () => attendIssueByKey(r.local.jira)]);
+    items.push('-');
+  }
   if (r.kind === 'L') {
     const b = r.local || {};
     const up = b.upstream && !b.upstreamGone ? b.upstream : '';

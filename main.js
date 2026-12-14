@@ -335,6 +335,80 @@ async function githubChat(cfg, system, user, json) {
 }
 // ---------- GitHub Copilot (tu licencia) mediante la CLI oficial: gh copilot -- -p "<prompt>" ----------
 // Se ejecuta en una carpeta temporal vacía y sin permitir herramientas: solo responde texto, no toca archivos ni ejecuta comandos.
+// ---------- Atender una tarea con un agente de IA (VS Code + Copilot, Copilot CLI, Claude Code) ----------
+function whereExe(name) {
+  return new Promise(res => execFile('where.exe', [name], { windowsHide: true }, (e, out) => res(e ? null : String(out).split(/\r?\n/).find(Boolean) || null)));
+}
+async function aiAgents() {
+  const vsc = [path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Microsoft VS Code', 'bin', 'code.cmd'), 'C:\\Program Files\\Microsoft VS Code\\bin\\code.cmd']
+    .find(p => fs.existsSync(p)) || await whereExe('code.cmd');
+  const copilotExe = path.join(process.env.LOCALAPPDATA || '', 'GitHub CLI', 'copilot', 'copilot.exe');
+  const gh = ghPath();
+  const claude = await whereExe('claude.exe') || await whereExe('claude.cmd') || await whereExe('claude');
+  return {
+    vscode: vsc ? { path: vsc } : null,
+    copilot: fs.existsSync(copilotExe) && (gh !== 'gh' || await whereExe('gh.exe')) ? { path: gh } : null,
+    claude: claude ? { path: claude } : null,
+  };
+}
+
+// Escribe la tarea (y sus imágenes) dentro de .git, para que el agente la lea sin que acabe en un commit.
+async function writeTaskFiles(cwd, key, prompt, images) {
+  const rel = (await git(cwd, ['rev-parse', '--git-path', 'git-arbol/jira'])).trim();
+  const dir = path.resolve(cwd, rel);
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${key}.md`);
+  fs.writeFileSync(file, prompt, 'utf8');
+  const imgs = [];
+  for (const im of (images || []).slice(0, 8)) {
+    const m = String(im.data || '').match(/^data:image\/(png|jpe?g|gif|webp|bmp);base64,([A-Za-z0-9+/=]+)$/);
+    if (!m) continue;
+    const safe = String(im.name || 'imagen').replace(/[^\w.\-]+/g, '_').slice(0, 80);
+    const p = path.join(dir, `${key}-${safe}`);
+    fs.writeFileSync(p, Buffer.from(m[2], 'base64'));
+    imgs.push(p);
+  }
+  return { file, imgs };
+}
+
+async function attendIssue(cwd, { agent, key, prompt, images, dryRun }) {
+  if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key || '')) throw new Error('Clave de Jira no válida.');
+  if (!String(prompt || '').trim()) throw new Error('El prompt está vacío.');
+  const agents = await aiAgents();
+  const a = agents[agent];
+  if (!a) throw new Error({ vscode: 'No se encontró VS Code (comando code).', copilot: 'No se encontró la CLI de GitHub Copilot.', claude: 'No se encontró Claude Code (comando claude).' }[agent] || 'Agente desconocido.');
+  const { file, imgs } = await writeTaskFiles(cwd, key, prompt, images);
+  const relFile = path.relative(cwd, file).replace(/\\/g, '/');
+
+  if (agent === 'vscode') {
+    // 1) Abre (o enfoca) la carpeta del proyecto. 2) Abre un chat nuevo en modo agente en esa ventana con el prompt por stdin.
+    const runCode = (args, input) => new Promise((resolve, reject) => {
+      const p = spawn('cmd.exe', ['/d', '/s', '/c', `"${a.path}" ${args.map(x => `"${x}"`).join(' ')}`], { cwd, windowsHide: true, windowsVerbatimArguments: true, stdio: [input ? 'pipe' : 'ignore', 'ignore', 'pipe'] });
+      let err = '';
+      p.stderr.on('data', d => { err += d; });
+      p.on('error', reject);
+      p.on('exit', code => (code ? reject(new Error(err.trim() || `VS Code terminó con código ${code}`)) : resolve()));
+      if (input) { p.stdin.end(input); }
+    });
+    if (dryRun) return { agent, file: relFile, imgs, dry: [[cwd], ['chat', '-m', 'agent', '-r', '--maximize', ...imgs.flatMap(f => ['-a', f]), '-']] };
+    await runCode([cwd]);
+    await new Promise(r => setTimeout(r, 2500));
+    await runCode(['chat', '-m', 'agent', '-r', '--maximize', ...imgs.flatMap(f => ['-a', f]), '-'], prompt);
+    return { agent, file: relFile };
+  }
+
+  // Agentes de terminal: una consola nueva en la carpeta del repo, con un .cmd que arranca la sesión interactiva.
+  const line = `Atiende la tarea de Jira ${key}. La descripcion completa esta en el archivo ${relFile}${imgs.length ? ' (las imagenes adjuntas estan en la misma carpeta)' : ''}: leelo primero, revisa el codigo relacionado, propon un plan breve y despues implementalo. No hagas commit ni push sin que te lo pida.`;
+  const safeLine = line.replace(/[%"^&|<>]/g, ' ');
+  const exe = agent === 'copilot' ? `"${a.path}" copilot -- -i "${safeLine}"` : `"${a.path}" "${safeLine}"`;
+  const launcher = path.join(path.dirname(file), `${key}-${agent}.cmd`);
+  fs.writeFileSync(launcher, `@echo off\r\nchcp 65001 >nul\r\ntitle Atender ${key}\r\ncd /d "${cwd}"\r\n${exe}\r\n`, 'utf8');
+  if (dryRun) return { agent, file: relFile, imgs, dry: fs.readFileSync(launcher, 'utf8') };
+  const p = spawn('cmd.exe', ['/d', '/c', 'start', '""', `"${launcher}"`], { cwd, detached: true, windowsVerbatimArguments: true, stdio: 'ignore' });
+  p.unref();
+  return { agent, file: relFile };
+}
+
 function ghPath() {
   const cands = ['C:\\Program Files\\GitHub CLI\\gh.exe', 'C:\\Program Files (x86)\\GitHub CLI\\gh.exe'];
   return cands.find(p => fs.existsSync(p)) || 'gh';
@@ -917,6 +991,7 @@ const actions = {
   },
   openWorkFile: (cwd, { path: file }) => shell.openPath(inRepo(cwd, file)),
   // Crear una rama desde otra guardando antes los cambios sin confirmar en un stash.
+  attendIssue: (cwd, args) => attendIssue(cwd, args),
   async setBranchJira(cwd, { name, key }) {
     if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key || '')) throw new Error('Clave de Jira no válida.');
     await git(cwd, ['check-ref-format', '--branch', name]);
@@ -1057,6 +1132,16 @@ const actions = {
   stageAll: cwd => git(cwd, ['add', '-A']),
   unstage: (cwd, { paths }) => git(cwd, ['restore', '--staged', '--', ...paths]),
   unstageAll: cwd => git(cwd, ['reset', '-q']),
+  async dotnetToolRestore(cwd) {
+    const root = (await git(cwd, ['rev-parse', '--show-toplevel'])).trim();
+    if (!fs.existsSync(path.join(root, '.config', 'dotnet-tools.json')) && !fs.existsSync(path.join(root, 'dotnet-tools.json'))) {
+      throw new Error('Este repositorio no tiene .config/dotnet-tools.json.');
+    }
+    return new Promise((resolve, reject) => execFile('dotnet', ['tool', 'restore'], { cwd: root, windowsHide: true, timeout: 300000 }, (e, out, err) => {
+      if (e) reject(new Error(`dotnet tool restore falló:\n${String(err || out || e.message).trim()}`));
+      else resolve(String(out).trim());
+    }));
+  },
   async commit(cwd, { title, description, stageAll }) {
     if (!title?.trim()) throw new Error('El commit necesita un título.');
     if (stageAll) await git(cwd, ['add', '-A']);
@@ -1230,6 +1315,7 @@ ipcMain.handle('repo:action', async (_e, dir, name, args, id) => {
 });
 ipcMain.handle('ai:models', (_e, cfg) => aiModels(cfg));
 ipcMain.handle('ai:copilotStatus', (_e, cfg, install) => copilotStatus(cfg, install));
+ipcMain.handle('ai:agents', () => aiAgents());
 ipcMain.handle('profile:identity', (_e, id) => { identity = normId(id); });
 ipcMain.handle('profile:avatar', (_e, email) => (email ? avatarUrl(email) : ''));
 // Integraciones por perfil y pull requests

@@ -603,12 +603,14 @@ function jiraCard(i) {
       </div>
     </div>
     <div class="actions"><span class="jc-hint">Clic en una imagen para verla en grande</span><span class="grow"></span>
-      <button class="secondary" data-copyall>${icon('file', 14)} Copiar todo</button><button class="secondary" data-branch>${icon('branch', 14)} Crear rama</button><button class="secondary" data-copy>${icon('file', 14)} Copiar clave</button><button class="primary" data-open>${icon('external', 14)} Abrir en Jira</button></div></div>`);
+      <button class="secondary" data-copyall>${icon('file', 14)} Copiar todo</button><button class="secondary at-btn" data-attend>${icon('sparkle', 14)} Atender con IA</button><button class="secondary" data-branch>${icon('branch', 14)} Crear rama</button><button class="secondary" data-copy>${icon('file', 14)} Copiar clave</button><button class="primary" data-open>${icon('external', 14)} Abrir en Jira</button></div></div>`);
   const close = openModal(dlg);
   $('[data-x]', dlg).onclick = () => close();
   $('[data-copy]', dlg).onclick = () => { navigator.clipboard.writeText(i.key); toast(`${i.key} copiado`, 'ok'); };
   $('[data-open]', dlg).onclick = () => window.api.openExternal(i.url);
   $('[data-branch]', dlg).onclick = () => { close(); branchFromIssue(i); };
+  $('[data-attend]', dlg).onclick = () => { close(); attendIssue(i); };
+  if (!tab()?.data) $('[data-attend]', dlg).remove();
   $$('[data-copyall]', dlg).forEach(b => { b.onclick = () => { navigator.clipboard.writeText(jiraPlain(i)); toast(`${i.key} copiada completa`, 'ok'); }; });
   if (!tab()?.data) $('[data-branch]', dlg).remove();
   if (!$('.jc-fig', dlg)) $('.jc-hint', dlg).remove();

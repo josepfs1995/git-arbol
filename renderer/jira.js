@@ -107,6 +107,7 @@ function jiraSection() {
           { head: i.key },
           [icon('eye', 14) + 'Ver la tarjeta', () => openJiraCard(i.key)],
           br ? [icon('check', 14) + `Cambiar a ${br}`, () => goToBranch(br)] : null,
+          [icon('sparkle', 14) + 'Atender con IA…', () => attendIssueByKey(i.key)],
           [icon('branch', 14) + 'Crear rama para esta tarea…', () => branchFromIssue(i)],
           !i.assignee ? [icon('plus', 14) + 'Asignármela', () => assignMe(i.key)] : null,
           '-',
@@ -313,4 +314,119 @@ function renderTbJira(cur) {
   box.innerHTML = '';
   box.classList.toggle('hidden', !key);
   if (key) box.appendChild(jiraChip(key, 'tb'));
+}
+
+// ---------- Atender una tarea con un agente de IA ----------
+const AGENTS = {
+  vscode: { name: 'VS Code · Copilot Chat', desc: 'Abre el proyecto en VS Code y un chat nuevo en modo agente con la tarea pegada' },
+  copilot: { name: 'GitHub Copilot CLI', desc: 'Abre una terminal en el proyecto con una sesión interactiva de Copilot' },
+  claude: { name: 'Claude Code', desc: 'Abre una terminal en el proyecto con una sesión interactiva de Claude Code' },
+};
+function proposeBranch(i) {
+  const d = tab().data;
+  const prefix = branchPrefix(d, JIRA_BUG.test(i.type || ''));
+  const slug = keyOnlyStyle(d) ? '' : slugify(i.summary);
+  const baseName = guessBaseBranch('');
+  const remote = d.remotes.find(r => r.name === 'origin')?.name || d.remotes[0]?.name;
+  const rb = remote && d.branches.remote.find(r => r.name === `${remote}/${baseName}`);
+  return { name: `${prefix}/${i.key}${slug ? '-' + slug : ''}`, base: rb ? rb.name : baseName, fetchFrom: rb ? { remote, branch: rb.branch } : null };
+}
+function attendPrompt(i, branch) {
+  return `Atiende la tarea de Jira ${i.key} en este repositorio${branch ? ` (rama actual: ${branch})` : ''}.
+
+1. Lee la tarea completa (abajo) y las imágenes adjuntas si las hay.
+2. Busca y revisa el código relacionado en el proyecto.
+3. Propón un plan breve y después implementa los cambios siguiendo las convenciones del proyecto.
+4. Si algo de la tarea no está claro, pregúntame antes de suponer.
+No hagas commit ni push sin que te lo pida.
+
+---
+${jiraPlain(i)}`;
+}
+
+async function attendIssue(i) {
+  const t = tab();
+  if (!t?.data) return toast('Abre primero el repositorio donde quieres atender la tarea.', 'err');
+  const d = t.data, cur = d.branches.local.find(b => b.current);
+  const onIt = cur?.jira === i.key;
+  const existing = branchForKey(d, i.key);
+  const dirty = d.status.total;
+  const dlg = h(`<form class="dialog at-dlg"><h3>${icon('sparkle', 18)} Atender ${esc(i.key)} con IA</h3>
+    <div class="jb-issue"><span class="jira ${esc(i.statusColor || '')}"><b>${esc(i.key)}</b><span class="js">${esc(i.status || '')}</span></span><span>${esc(i.summary || '')}</span></div>
+    <label>Agente</label><div class="at-agents"><div class="side-empty">Buscando agentes instalados…</div></div>
+    <label>Rama</label><div class="at-branch"></div>
+    <label>Prompt <small>(puedes editarlo)</small></label><textarea name="prompt" spellcheck="false"></textarea>
+    <div class="at-imgs note"></div>
+    <div class="actions"><span class="at-msg"></span><span class="grow"></span><button type="button" class="secondary" data-cancel>Cancelar</button><button type="submit" class="primary" disabled>${icon('sparkle', 14)} Atender</button></div></form>`);
+  const close = openModal(dlg);
+  $('[data-cancel]', dlg).onclick = () => close();
+  const f = dlg.elements, msg = $('.at-msg', dlg), go = $('button[type=submit]', dlg);
+  // Rama
+  const br = $('.at-branch', dlg);
+  const prop = proposeBranch(i);
+  let branchMode = 'current';
+  if (onIt) br.innerHTML = `<div class="note">Ya estás en <b>${esc(cur.name)}</b>, la rama de esta tarea.</div>`;
+  else {
+    const opts = [];
+    if (existing) opts.push(['switch', `Cambiar a <b>${esc(existing)}</b> (ya existe)`]);
+    else opts.push(['create', `Crear <b>${esc(prop.name)}</b> desde <b>${esc(prop.base)}</b>`]);
+    opts.push(['current', `Quedarme en <b>${esc(cur?.name || 'HEAD')}</b>`]);
+    br.innerHTML = opts.map(([v, l], k) => `<label class="check"><input type="radio" name="br" value="${v}" ${k === 0 && !dirty ? 'checked' : k === opts.length - 1 && dirty ? 'checked' : ''} ${dirty && v !== 'current' ? 'disabled' : ''}/> ${l}</label>`).join('')
+      + (dirty ? `<div class="note">Tienes ${dirty} cambio(s) sin confirmar: guárdalos o haz commit para cambiar de rama.</div>` : '');
+  }
+  const branchName = () => (onIt ? cur.name : branchMode === 'create' ? prop.name : branchMode === 'switch' ? existing : cur?.name);
+  const setPrompt = () => { if (!f.prompt.dataset.edited) f.prompt.value = attendPrompt(i, branchName()); };
+  $$('input[name=br]', dlg).forEach(r => { r.onchange = () => { branchMode = r.value; setPrompt(); }; if (r.checked) branchMode = r.value; });
+  f.prompt.oninput = () => { f.prompt.dataset.edited = '1'; };
+  setPrompt();
+  setTimeout(() => { f.prompt.scrollTop = 0; f.prompt.setSelectionRange(0, 0); go.focus(); }, 40);
+  // Imágenes adjuntas: se descargan para pasárselas al agente.
+  const imgsAtt = (i.attachments || []).filter(a => /^image\//.test(a.mime || '') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(a.name)).slice(0, 8);
+  const images = [];
+  const imgNote = $('.at-imgs', dlg);
+  if (imgsAtt.length) {
+    imgNote.textContent = `Descargando ${imgsAtt.length} imagen(es) adjunta(s)…`;
+    Promise.all(imgsAtt.map(a => window.api.jiraAttachment(state.profileId, a.id).then(data => images.push({ name: a.name, data })).catch(() => {})))
+      .then(() => { imgNote.textContent = images.length ? `Se adjuntarán ${images.length} imagen(es) de la tarea.` : 'No se pudieron descargar las imágenes adjuntas.'; });
+  } else imgNote.remove();
+  // Agentes instalados
+  const box = $('.at-agents', dlg);
+  const found = await window.api.aiAgents().catch(() => ({}));
+  const avail = Object.keys(AGENTS).filter(k => found[k]);
+  if (!avail.length) { box.innerHTML = '<div class="side-empty pr-err">No se encontró VS Code, la CLI de Copilot ni Claude Code.</div>'; return; }
+  const pref = avail.includes(settings.attendAgent) ? settings.attendAgent : avail[0];
+  box.innerHTML = Object.entries(AGENTS).map(([k, a]) => `<label class="at-agent ${found[k] ? '' : 'off'}"><input type="radio" name="agent" value="${k}" ${k === pref ? 'checked' : ''} ${found[k] ? '' : 'disabled'}/>
+    <span><b>${esc(a.name)}</b><small>${found[k] ? esc(a.desc) : 'No instalado'}</small></span></label>`).join('');
+  go.disabled = false;
+  dlg.onsubmit = async e => {
+    e.preventDefault();
+    const agent = f.agent.value;
+    settings.attendAgent = agent; persist();
+    go.disabled = true; msg.textContent = 'Preparando…';
+    try {
+      if (!onIt && branchMode === 'create') {
+        msg.textContent = `Creando ${prop.name}…`;
+        await window.api.action(t.path, 'branchWithStash', { name: prop.name, from: prop.base, carry: false, fetchFrom: prop.fetchFrom, noTrack: true });
+        await window.api.action(t.path, 'setBranchJira', { name: prop.name, key: i.key }).catch(() => {});
+      } else if (!onIt && branchMode === 'switch') {
+        msg.textContent = `Cambiando a ${existing}…`;
+        const r = d.branches.remote.find(x => x.name === existing);
+        if (r && !d.branches.local.some(b => b.name === r.branch)) await window.api.action(t.path, 'checkoutRemote', { remoteBranch: r.name, localName: r.branch });
+        else await window.api.action(t.path, 'checkout', { branch: r ? r.branch : existing });
+      }
+      msg.textContent = `Abriendo ${AGENTS[agent].name}…`;
+      const r = await window.api.action(t.path, 'attendIssue', { agent, key: i.key, prompt: f.prompt.value, images });
+      close();
+      toast(`${i.key} enviada a ${AGENTS[agent].name}\nTarea guardada en ${r.file}`, 'ok');
+      refresh(t);
+    } catch (err) { msg.textContent = cleanErr(err); go.disabled = false; refresh(t); }
+  };
+}
+async function attendIssueByKey(key) {
+  try {
+    const r = await window.api.jiraIssues(state.profileId, [key]);
+    const i = r.issues?.find(x => x.key === key && !x.error);
+    if (!i) throw new Error(`No se pudo leer ${key} de Jira.`);
+    attendIssue(i);
+  } catch (e) { toast(cleanErr(e), 'err'); }
 }
