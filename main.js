@@ -114,6 +114,11 @@ async function readCommits(cwd, limit) {
   });
 }
 
+function jiraKeyIn(name) {
+  const k = (name.match(/(?:^|[^A-Za-z0-9])([A-Z][A-Z0-9]{1,9}-\d{1,6})(?![0-9])/) || [])[1];
+  return k && !/^(UTF|SHA|ISO|RFC|HTTP|TLS|SSL|AES|CVE|MD|ES|PR|WIP|X)-/.test(k) ? k : null;
+}
+
 async function readBranches(cwd) {
   const out = await git(cwd, ['for-each-ref', 'refs/heads', 'refs/remotes',
     '--format=%(refname)%1f%(refname:short)%1f%(objectname)%1f%(upstream:short)%1f%(upstream:track)%1f%(HEAD)%1f%(committerdate:unix)']);
@@ -140,6 +145,14 @@ async function readBranches(cwd) {
   }
   const localNames = new Set(local.map(b => b.name));
   for (const r of remote) r.hasLocal = localNames.has(r.branch);
+  // Tarea de Jira de cada rama: la guardada al crearla desde un ticket o, si no, la clave que aparece en el nombre.
+  const linked = new Map();
+  const cfgOut = await git(cwd, ['config', '--get-regexp', '^branch\\..*\\.jiraissue$']).catch(() => '');
+  for (const l of cfgOut.split('\n').filter(Boolean)) {
+    const m = l.match(/^branch\.(.+)\.jiraissue\s+(\S+)$/i);
+    if (m) linked.set(m[1], m[2]);
+  }
+  for (const b of local) b.jira = linked.get(b.name) || jiraKeyIn(b.name);
   return { local, remote };
 }
 
@@ -370,7 +383,24 @@ async function copilotStatus(cfg, install) {
   const exe = path.join(process.env.LOCALAPPDATA || '', 'GitHub CLI', 'copilot', 'copilot.exe');
   if (!fs.existsSync(exe) && !install) return { installed: false, models: [] };
   const version = cleanCopilot(await runCopilot(cfg, ['--version'], 600000)).split('\n')[0].replace(/\.+$/, '');
-  return { installed: true, version, models: COPILOT_MODELS };
+  return { installed: true, version, models: await copilotModels(cfg) };
+}
+// Modelos que acepta la CLI de Copilot: salen de la ayuda de la opción "model" (copilot help config).
+let copilotModelCache = null;
+async function copilotModels(cfg) {
+  if (copilotModelCache) return copilotModelCache;
+  try {
+    const help = cleanCopilot(await runCopilot(cfg, ['help', 'config'], 60000));
+    const lines = help.split('\n'), i = lines.findIndex(l => /^\s*`model`:/.test(l));
+    const out = [];
+    for (let k = i + 1; i >= 0 && k < lines.length; k++) {
+      const m = lines[k].match(/^\s+-\s+"([\w.\-]+)"\s*$/);
+      if (!m) break;
+      out.push(m[1]);
+    }
+    if (out.length) return (copilotModelCache = ['auto', ...out.filter(m => m !== 'auto')]);
+  } catch { /* se usa la lista conocida */ }
+  return COPILOT_MODELS;
 }
 
 const aiChat = (cfg, system, user, json) => (cfg?.provider === 'github' ? githubChat : cfg?.provider === 'copilot' ? copilotChat : ollamaChat)(cfg, system, user, json);
@@ -887,6 +917,11 @@ const actions = {
   },
   openWorkFile: (cwd, { path: file }) => shell.openPath(inRepo(cwd, file)),
   // Crear una rama desde otra guardando antes los cambios sin confirmar en un stash.
+  async setBranchJira(cwd, { name, key }) {
+    if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key || '')) throw new Error('Clave de Jira no válida.');
+    await git(cwd, ['check-ref-format', '--branch', name]);
+    await git(cwd, ['config', `branch.${name}.jiraIssue`, key]);
+  },
   async branchWithStash(cwd, { name, from, carry, fetchFrom, noTrack }) {
     if (fetchFrom?.remote && fetchFrom?.branch) {
       await git(cwd, ['fetch', fetchFrom.remote, `+refs/heads/${fetchFrom.branch}:refs/remotes/${fetchFrom.remote}/${fetchFrom.branch}`]);

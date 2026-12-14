@@ -595,7 +595,7 @@ function jiraCard(i) {
         ${chips('Versiones', i.fixVersions)}${chips('Componentes', i.components)}${chips('Etiquetas', i.labels)}
         ${i.created ? `<div class="jc-chips"><span>Creada</span><small>${esc(full(i.created))}</small></div>` : ''}</div>
       <div class="jc-main">
-        <section><div class="jc-sec">Descripción</div><div class="md jc-desc">${desc}</div></section>
+        <section><div class="jc-sec">Descripción <button class="jc-copy" data-copyall title="Copiar la tarea completa: título, datos, descripción y comentarios">${icon('file', 12)} Copiar todo</button></div><div class="md jc-desc">${desc}</div></section>
         ${rest.length ? `<section><div class="jc-sec">${rest.length < atts.length ? 'Otros adjuntos' : 'Adjuntos'} (${rest.length})</div><div class="jc-gallery">${rest.map(a => isImg(a)
           ? `<figure class="jc-fig thumb" data-att="${esc(a.id)}"><div class="jc-ph">…</div><figcaption>${esc(a.name)}</figcaption></figure>`
           : `<a class="jc-fileitem" data-file="${esc(a.id)}">${icon('file', 16)}<span><b>${esc(a.name)}</b><small>${esc(size(a.size))}${a.author ? ' · ' + esc(a.author) : ''}</small></span></a>`).join('')}</div></section>` : ''}
@@ -603,12 +603,13 @@ function jiraCard(i) {
       </div>
     </div>
     <div class="actions"><span class="jc-hint">Clic en una imagen para verla en grande</span><span class="grow"></span>
-      <button class="secondary" data-branch>${icon('branch', 14)} Crear rama</button><button class="secondary" data-copy>${icon('file', 14)} Copiar clave</button><button class="primary" data-open>${icon('external', 14)} Abrir en Jira</button></div></div>`);
+      <button class="secondary" data-copyall>${icon('file', 14)} Copiar todo</button><button class="secondary" data-branch>${icon('branch', 14)} Crear rama</button><button class="secondary" data-copy>${icon('file', 14)} Copiar clave</button><button class="primary" data-open>${icon('external', 14)} Abrir en Jira</button></div></div>`);
   const close = openModal(dlg);
   $('[data-x]', dlg).onclick = () => close();
   $('[data-copy]', dlg).onclick = () => { navigator.clipboard.writeText(i.key); toast(`${i.key} copiado`, 'ok'); };
   $('[data-open]', dlg).onclick = () => window.api.openExternal(i.url);
   $('[data-branch]', dlg).onclick = () => { close(); branchFromIssue(i); };
+  $$('[data-copyall]', dlg).forEach(b => { b.onclick = () => { navigator.clipboard.writeText(jiraPlain(i)); toast(`${i.key} copiada completa`, 'ok'); }; });
   if (!tab()?.data) $('[data-branch]', dlg).remove();
   if (!$('.jc-fig', dlg)) $('.jc-hint', dlg).remove();
   setTimeout(() => { $('.jc-main', dlg).scrollTop = 0; }, 30);
@@ -653,6 +654,20 @@ function jiraCard(i) {
     $('[data-save]', lb).onclick = () => { const a = document.createElement('a'); a.href = src; a.download = name || 'imagen.png'; a.click(); };
     dlg.appendChild(lb);
   }
+}
+
+// Texto completo de una tarea (para pegarlo en un chat, un documento o una IA).
+function jiraPlain(i) {
+  const unhex = x => new TextDecoder().decode(Uint8Array.from((x.match(/../g) || []).map(b => parseInt(b, 16))));
+  const clean = md => String(md || '').replace(/\[\[jira-(img|file):([0-9a-f]+)\]\]/g, (_, k, x) => `[${k === 'img' ? 'imagen' : 'adjunto'}: ${unhex(x)}]`).trim();
+  const meta = [['Tipo', i.type], ['Estado', i.status], ['Prioridad', i.priority], ['Asignado', i.assignee], ['Informador', i.reporter],
+    ['Padre', i.parent ? `${i.parent.key} ${i.parent.summary || ''}` : ''], ['Versiones', i.fixVersions?.join(', ')], ['Componentes', i.components?.join(', ')],
+    ['Etiquetas', i.labels?.join(', ')]].filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`);
+  const parts = [`${i.key} · ${i.summary || ''}`, i.url || '', meta.join('\n'), `Descripción:\n${clean(i.description) || '(sin descripción)'}`];
+  if (i.comments?.length) parts.push('Comentarios:\n' + i.comments.map(c => `- ${c.author || ''} (${c.date ? fmtDate(new Date(c.date).getTime()) : ''}):\n${clean(c.body)}`).join('\n\n'));
+  const files = (i.attachments || []).map(a => a.name);
+  if (files.length) parts.push('Adjuntos: ' + files.join(', '));
+  return parts.filter(Boolean).join('\n\n');
 }
 
 // Claves de Jira en unos textos → datos de las incidencias (para la IA). Vacío si el perfil no tiene Jira.

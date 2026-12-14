@@ -273,6 +273,44 @@ function branchFromIssue(i) {
     const assign = f.assign?.checked;
     close();
     const ok = await run('branchWithStash', { name: nm, from: base, carry, fetchFrom, noTrack: true }, '');
+    if (ok) {
+      // Se guarda el vínculo rama -> tarea (si luego se renombra la rama, se sigue viendo su tarea).
+      await window.api.action(t.path, 'setBranchJira', { name: nm, key: i.key }).catch(() => {});
+      await refresh(t);
+    }
     if (ok && assign) await assignMe(i.key);
   };
+}
+
+// ---------- Tarea de Jira de la rama actual (barra superior y panel de cambios) ----------
+const jiraInfo = new Map();
+function jiraBrief(key) {
+  const hit = jiraInfo.get(key);
+  if (hit && Date.now() - hit.at < 120e3) return hit.p;
+  const p = window.api.jiraIssues(state.profileId, [key])
+    .then(r => (r.connected ? r.issues.find(i => i.key === key && !i.error) || null : null)).catch(() => null);
+  jiraInfo.set(key, { at: Date.now(), p });
+  return p;
+}
+function jiraChip(key, cls = '') {
+  const el = h(`<a class="jira ${cls}" title="Tarea de Jira de esta rama · clic para ver la tarjeta"><b>${esc(key)}</b><span class="js">…</span><span class="jt"></span></a>`);
+  el.onclick = e => { e.preventDefault(); e.stopPropagation(); openJiraCard(key); };
+  jiraBrief(key).then(i => {
+    if (!i) { $('.js', el).textContent = ''; return; }
+    if (i.statusColor) el.classList.add(i.statusColor);
+    $('.js', el).textContent = i.status || '';
+    $('.jt', el).textContent = i.summary || '';
+    el.title = `${i.key} · ${i.status || ''}\n${i.summary || ''}\n\nClic: ver la tarjeta`;
+  });
+  return el;
+}
+function renderTbJira(cur) {
+  const box = $('#tb-jira');
+  if (!box) return;
+  const key = cur?.jira || '';
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.innerHTML = '';
+  box.classList.toggle('hidden', !key);
+  if (key) box.appendChild(jiraChip(key, 'tb'));
 }

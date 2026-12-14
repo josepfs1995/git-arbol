@@ -313,6 +313,7 @@ function renderToolbar() {
   $('#tb-repo-name').textContent = t?.data?.name || (t ? t.path.split(/[\\/]/).pop() : '—');
   const cur = t?.data?.branches.local.find(b => b.current);
   $('#tb-branch-name').textContent = t?.data ? (cur?.name || `HEAD ${short(t.data.head)}`) : '—';
+  renderTbJira(cur);
   const push = $('[data-act="push"] small');
   push.textContent = cur && (cur.ahead || !cur.onRemote) ? `Push${cur.ahead ? ' ↑' + cur.ahead : ''}` : 'Push';
   const pull = $('[data-act="pull"] small');
@@ -831,6 +832,11 @@ function renderWip() {
   panel.appendChild(top);
 
   const sc = h('<div class="dt-scroll"></div>');
+  if (cur?.jira) {
+    const strip = h('<div class="wip-jira"><span>Trabajando en</span></div>');
+    strip.appendChild(jiraChip(cur.jira));
+    sc.appendChild(strip);
+  }
   const sec = (title, files, btnLabel, btnFn, mode, act) => {
     const el = h(`<div class="wip-sec"><div class="wip-head">${esc(title)} (${files.length})<span class="grow"></span>${files.length && btnLabel ? `<button>${esc(btnLabel)}</button>` : ''}</div></div>`);
     const b = $('button', el); if (b) b.onclick = btnFn;
@@ -1059,6 +1065,7 @@ function branchMenu(e, ref) {
   const isCur = r.kind === 'L' && r.local?.current;
   const hash = r.kind === 'L' ? r.local?.hash : r.remote?.hash;
   const items = [{ head: r.name }];
+  if (r.kind === 'L' && r.local?.jira) items.push([icon('ticket', 14) + `Ver tarea de Jira ${r.local.jira}`, () => openJiraCard(r.local.jira)], '-');
   if (r.kind === 'L') {
     const b = r.local || {};
     const up = b.upstream && !b.upstreamGone ? b.upstream : '';
@@ -1180,7 +1187,8 @@ const AI_PROVIDERS = {
 const aiProv = () => AI_PROVIDERS[settings.ai.provider] ? settings.ai.provider : 'ollama';
 const aiLabel = () => {
   const p = aiProv(), m = settings.ai[AI_PROVIDERS[p].key];
-  return `${AI_PROVIDERS[p].name} · ${m || (p === 'copilot' ? 'modelo por defecto' : 'sin modelo')}`;
+  if (p === 'copilot') return `${AI_PROVIDERS[p].name} · ${m ? prettyModel(m) : 'Automático'}`;
+  return `${AI_PROVIDERS[p].name} · ${m || 'sin modelo'}`;
 };
 
 async function ensureAi() {
@@ -1208,6 +1216,7 @@ function aiMenu(e) {
       id === cur ? 'cur' : '',
     ]),
     '-',
+    ...(cur === 'copilot' ? [[icon('sparkle', 14) + `<span>Modelo de Copilot: <b>${esc(prettyModel(settings.ai.copilotModel || 'auto'))}</b> ›</span>`, () => copilotModelPicker()]] : []),
     [icon('sparkle', 14) + 'Explicar la rama actual…', () => explainBranch()],
     [icon('gear', 14) + 'Configurar IA…', () => aiSettings()],
   ]);
@@ -1695,4 +1704,77 @@ async function explainBranch(branch, base) {
   const prev = t.branchExplain[cacheKey()];
   if (prev) { show(prev); fillJira(jiraRow, [branch, ...(prev.jira || [])]); info.textContent = 'Explicación anterior (pulsa Explicar para regenerarla).'; }
   else run();
+}
+
+// ======================================================================
+// Selector de modelo de GitHub Copilot (lista de la CLI oficial)
+// ======================================================================
+const VENDORS = [[/^claude/, 'Anthropic'], [/^(gpt|o\d)/, 'OpenAI'], [/^gemini/, 'Google'], [/^mai/, 'Microsoft'], [/^grok/, 'xAI']];
+function prettyModel(id) {
+  if (!id || id === 'auto') return 'Automático';
+  const up = { gpt: 'GPT', mai: 'MAI', xai: 'xAI' };
+  const parts = id.split('-');
+  if (parts[0] === 'gpt' && parts[1]) parts.splice(0, 2, `GPT-${parts[1]}`);
+  return parts.map(p => up[p] || (/^[a-z]/.test(p) ? p[0].toUpperCase() + p.slice(1) : p)).join(' ');
+}
+let copilotModelList = null;
+async function copilotModelPicker() {
+  const dlg = h(`<div class="dialog cmp-dlg"><div class="cmp-head">${icon('sparkle', 15)}<b>Modelo de GitHub Copilot</b><span class="grow"></span><button class="dt-x" data-x>${icon('close', 15)}</button></div>
+    <div class="jbd-search">${icon('search', 14)}<input type="text" spellcheck="false" placeholder="Buscar modelo…"/></div>
+    <div class="cmp-list"><div class="side-empty">Leyendo los modelos de la CLI de Copilot…</div></div>
+    <div class="cmp-foot">La disponibilidad depende de tu plan de Copilot. Si un modelo no está disponible, Copilot lo indicará al usarlo.</div></div>`);
+  const close = openModal(dlg);
+  $('[data-x]', dlg).onclick = () => close();
+  const list = $('.cmp-list', dlg), q = $('input', dlg);
+  const cur = settings.ai.copilotModel || 'auto';
+  const pick = id => {
+    settings.ai.copilotModel = id === 'auto' ? '' : id;
+    persist(); renderToolbarAi(); close();
+    toast(`Copilot usará ${prettyModel(id)}`, 'ok');
+  };
+  const draw = () => {
+    const f = q.value.trim().toLowerCase();
+    const models = (copilotModelList || []).filter(m => !f || m.includes(f) || prettyModel(m).toLowerCase().includes(f));
+    list.innerHTML = '';
+    if (!models.length) { list.appendChild(h('<div class="side-empty">Ningún modelo coincide.</div>')); return; }
+    const groups = new Map();
+    for (const m of models) {
+      const g = m === 'auto' ? '' : (VENDORS.find(([re]) => re.test(m)) || [0, 'Otros'])[1];
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(m);
+    }
+    let first = null;
+    for (const [g, ms] of groups) {
+      if (g) list.appendChild(h(`<div class="cmp-g">${esc(g)}</div>`));
+      for (const m of ms) {
+        const el = h(`<div class="cmp-item ${m === cur ? 'on' : ''}" tabindex="0"><span class="cmp-chk">${m === cur ? icon('check', 13) : ''}</span>
+          <span>${esc(prettyModel(m))}${m === 'auto' ? ' <small>Copilot elige el mejor modelo</small>' : ''}</span><code>${esc(m)}</code></div>`);
+        el.onclick = () => pick(m);
+        el.onkeydown = e => { if (e.key === 'Enter') pick(m); };
+        list.appendChild(el);
+        first = first || el;
+      }
+    }
+    $('.cmp-item.on', list)?.scrollIntoView({ block: 'nearest' });
+  };
+  q.oninput = draw;
+  q.onkeydown = e => {
+    if (e.key === 'Enter') { const el = $('.cmp-item', list); if (el) el.click(); }
+    if (e.key === 'ArrowDown') { e.preventDefault(); $('.cmp-item', list)?.focus(); }
+  };
+  list.onkeydown = e => {
+    const items = $$('.cmp-item', list), i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' && i < items.length - 1) { e.preventDefault(); items[i + 1].focus(); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); (i > 0 ? items[i - 1] : q).focus(); }
+  };
+  setTimeout(() => q.focus(), 30);
+  if (!copilotModelList) {
+    try {
+      const r = await window.api.copilotStatus({ ...settings.ai, provider: 'copilot', profileId: state.profileId }, false);
+      if (!r.installed) { list.innerHTML = '<div class="side-empty">La CLI de Copilot no está instalada. Instálala en <b>Configurar IA…</b>.</div>'; return; }
+      copilotModelList = r.models;
+    } catch (e) { list.innerHTML = `<div class="side-empty pr-err">${esc(cleanErr(e))}</div>`; return; }
+  }
+  if (!copilotModelList.includes(cur)) copilotModelList = [...copilotModelList, cur];
+  draw();
 }
