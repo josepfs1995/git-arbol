@@ -270,6 +270,7 @@ async function renderPrDetail(n) {
   sc.appendChild(h(`<div class="pr-sec"><div class="pr-sec-h">Descripción</div><div class="md">${pr.body?.trim() ? markdown(pr.body) : '<i style="color:var(--text-3)">Sin descripción</i>'}</div></div>`));
 
   const baseRef = `origin/${pr.target}`, headRef = pr.fork ? `refs/pull/${pr.number}/head` : `origin/${pr.source}`;
+  sc.appendChild(commentsSection(t, pr, baseRef, headRef));
   const filesBox = h(`<div class="pr-sec"><div class="pr-sec-h">Archivos ${info?.loading && !info?.data ? '· cargando…' : ''}</div></div>`);
   sc.appendChild(filesBox);
   let files = info?.data?.files;
@@ -439,6 +440,7 @@ function reviewBox(t, pr, provider) {
       try {
         await window.api.prReview(state.profileId, t.path, pr.number, { event, body });
         draft.text = '';
+        t.prComments?.delete(pr.number);
         toast({ APPROVE: `Pull request #${pr.number} aprobado`, COMMENT: `Comentario enviado en #${pr.number}`, REQUEST_CHANGES: `Cambios solicitados en #${pr.number}` }[event], 'ok', pr.url);
         reload();
       } catch (e) {
@@ -473,5 +475,71 @@ function reviewBox(t, pr, provider) {
       reload();
     } catch (err) { msg.textContent = cleanErr(err); b.disabled = false; }
   });
+  return box;
+}
+
+// ======================================================================
+// Comentarios del pull request (generales, revisiones y en el código)
+// ======================================================================
+const REVIEW_LBL = { APPROVED: ['Aprobó', 'ok'], CHANGES_REQUESTED: ['Solicitó cambios', 'bad'], COMMENTED: ['Revisó', ''], DISMISSED: ['Revisión descartada', ''], PENDING: ['Revisión pendiente', ''] };
+
+function commentsSection(t, pr, baseRef, headRef) {
+  t.prComments = t.prComments || new Map();
+  t.prCommentsFilter = t.prCommentsFilter || 'all';
+  const st = t.prComments.get(pr.number);
+  const box = h(`<div class="pr-sec pr-comments"><div class="pr-sec-h">Conversación <span class="pc-n"></span>
+    <span class="grow"></span><button class="pc-reload" title="Volver a cargar los comentarios">${icon('refresh', 12)}</button></div></div>`);
+  $('.pc-reload', box).onclick = () => { t.prComments.delete(pr.number); renderDetail(); };
+  if (!st || (!st.loading && Date.now() - st.at > 120e3)) {
+    t.prComments.set(pr.number, { loading: true, at: Date.now(), data: st?.data });
+    window.api.prComments(state.profileId, t.path, pr.number)
+      .then(data => t.prComments.set(pr.number, { data, at: Date.now() }))
+      .catch(e => t.prComments.set(pr.number, { error: cleanErr(e), at: Date.now(), data: st?.data }))
+      .finally(() => { if (tab() === t && t.selected === `PR:${pr.number}`) renderDetail(); });
+  }
+  const cur = t.prComments.get(pr.number);
+  const threads = cur?.data;
+  if (!threads) {
+    box.appendChild(h(`<div class="side-empty">${cur?.error ? esc(cur.error) : 'Cargando comentarios…'}</div>`));
+    return box;
+  }
+  const count = threads.reduce((a, th) => a + th.comments.length, 0);
+  $('.pc-n', box).textContent = `· ${count} comentario(s)`;
+  if (!threads.length) { box.appendChild(h('<div class="side-empty">Este pull request no tiene comentarios.</div>')); return box; }
+  const nInline = threads.filter(th => th.kind === 'inline').length;
+  const tabs = h(`<div class="pc-tabs">
+    <button data-f="all">Todo (${threads.length})</button>
+    <button data-f="general">Generales (${threads.length - nInline})</button>
+    <button data-f="inline">En el código (${nInline})</button></div>`);
+  $$('button', tabs).forEach(b => {
+    b.classList.toggle('on', b.dataset.f === t.prCommentsFilter);
+    b.onclick = () => { t.prCommentsFilter = b.dataset.f; renderDetail(); };
+  });
+  box.appendChild(tabs);
+  const shown = threads.filter(th => t.prCommentsFilter === 'all' || (t.prCommentsFilter === 'inline') === (th.kind === 'inline'));
+  for (const th of shown) {
+    const el = h(`<div class="pc-thread ${th.kind}${th.resolved ? ' resolved' : ''}"></div>`);
+    if (th.kind === 'inline') {
+      const hd = h(`<div class="pc-file"><span class="i-ico">${icon('file', 13)}</span><a class="mono" title="Ver el diff de este archivo">${esc(th.path || '')}</a>${th.line ? `<span class="pc-line">línea ${th.line}</span>` : ''}
+        ${th.outdated ? '<span class="pc-tag">desactualizado</span>' : ''}${th.resolved === true ? '<span class="pc-tag ok">resuelto</span>' : th.resolved === false ? '<span class="pc-tag warn">sin resolver</span>' : ''}</div>`);
+      $('a', hd).onclick = () => openDiff({ mode: 'range', base: baseRef, head: headRef, file: th.path, status: 'M' });
+      el.appendChild(hd);
+      if (th.hunk) el.appendChild(h(`<pre class="pc-hunk">${th.hunk.split('\n').map(l => `<span class="${l[0] === '+' ? 'a' : l[0] === '-' ? 'd' : l.startsWith('@@') ? 'h' : ''}">${esc(l)}</span>`).join('\n')}</pre>`));
+    }
+    th.comments.forEach((c, i) => {
+      const who = c.author?.name || c.author?.login || 'desconocido';
+      const rv = i === 0 && th.kind === 'review' ? REVIEW_LBL[th.state] : null;
+      const d = c.date ? new Date(c.date).getTime() : 0;
+      const cm = h(`<div class="pc-c ${i ? 'reply' : ''}"><div class="pc-h"><span class="pc-av"></span><b>${esc(who)}</b>
+        ${rv ? `<span class="pc-rv ${rv[1]}">${rv[0]}</span>` : ''}<span class="pc-when" title="${d ? esc(fmtDate(d)) : ''}">${d ? esc(relDate(d)) : ''}</span>
+        ${i === 0 && th.url ? `<a class="pc-open" title="Abrir en el navegador">${icon('external', 12)}</a>` : ''}</div>
+        ${c.body.trim() ? `<div class="md">${markdown(c.body)}</div>` : ''}</div>`);
+      $('.pc-av', cm).appendChild(avatarEl({ author: who, email: c.author?.login, avatar: c.author?.avatar }));
+      const op = $('.pc-open', cm);
+      if (op) op.onclick = () => window.api.openExternal(th.url);
+      el.appendChild(cm);
+    });
+    box.appendChild(el);
+  }
   return box;
 }

@@ -1180,6 +1180,7 @@ ipcMain.handle('integ:disconnect', (_e, pid, provider) => integ.disconnect(pid, 
 ipcMain.handle('integ:deleteProfile', (_e, pid) => integ.deleteProfile(pid));
 ipcMain.handle('pr:list', async (_e, pid, dir) => integ.prList(pid, await prRemote(await repoRoot(dir))));
 ipcMain.handle('pr:detail', async (_e, pid, dir, n) => integ.prDetail(pid, await prRemote(await repoRoot(dir)), n));
+ipcMain.handle('pr:comments', async (_e, pid, dir, n) => integ.prComments(pid, await prRemote(await repoRoot(dir)), n));
 // Datos del formulario de pull request (revisores, asignados, etiquetas) para el repo destino.
 ipcMain.handle('pr:meta', async (_e, pid, dir, toRemote) => {
   const cwd = await repoRoot(dir);

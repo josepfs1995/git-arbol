@@ -49,6 +49,8 @@ Usa el `git` que ya tienes instalado: no cambia tu configuración ni tus reposit
 ### Pull requests e integraciones
 - **Integraciones por perfil**: GitHub, GitHub Enterprise, GitLab, Bitbucket, Azure DevOps y Jira. Cada perfil tiene sus propias cuentas, pestañas y autor de commits.
 - **Pull requests abiertos**: los tuyos, los asignados y los que esperan tu revisión, con su descripción, archivos y diferencias.
+- **Conversación del PR**: comentarios generales, revisiones (aprobó / solicitó cambios) e hilos en el código con el fragmento comentado, respuestas y estado resuelto; clic en el archivo para ver su diff.
+- **Último commit del PR**: su SHA aparece en el detalle; clic para ubicarlo en el árbol (trae la rama si no está).
 - **Revisar**: aprobar, comentar o solicitar cambios, y pedir una revisión a **GitHub Copilot**.
 - **Crear pull requests** con plantilla del repositorio, revisores, asignados, etiquetas y borrador.
 - **Jira**: las claves tipo `ABC-123` en ramas, commits y PRs muestran la incidencia y su estado.

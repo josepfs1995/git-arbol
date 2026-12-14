@@ -681,3 +681,34 @@ button.rv:disabled { opacity: .45; cursor: default; }
 .pr-sha:hover { text-decoration: underline; }
 .pr-copy { background: none; border: none; color: var(--text-3); cursor: pointer; padding: 0 2px; vertical-align: middle; }
 .pr-copy:hover { color: var(--text); }
+
+/* Comentarios del PR */
+.pr-comments .pr-sec-h { display: flex; align-items: center; gap: 6px; }
+.pc-n { color: var(--text-3); font-weight: 400; text-transform: none; letter-spacing: 0; }
+.pc-reload { background: none; border: none; color: var(--text-3); cursor: pointer; padding: 2px; }
+.pc-reload:hover { color: var(--text); }
+.pc-tabs { display: flex; gap: 4px; margin: 4px 0 8px; }
+.pc-tabs button { background: var(--bg-3); border: 1px solid var(--line-2); color: var(--text-2); border-radius: 99px; padding: 2px 10px; font-size: 12px; cursor: pointer; }
+.pc-tabs button.on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); border-color: var(--accent); }
+.pc-thread { border: 1px solid var(--line-2); border-radius: 6px; margin-bottom: 8px; overflow: hidden; background: var(--bg-2); }
+.pc-thread.resolved { opacity: .75; }
+.pc-file { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--bg-3); border-bottom: 1px solid var(--line-2); font-size: 12px; }
+.pc-file a { color: var(--accent); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pc-file a:hover { text-decoration: underline; }
+.pc-line { color: var(--text-3); white-space: nowrap; }
+.pc-tag { font-size: 11px; padding: 0 6px; border-radius: 99px; background: var(--bg-4); color: var(--text-3); white-space: nowrap; }
+.pc-tag.ok { color: #6fd08c; } .pc-tag.warn { color: #e3a33b; }
+.pc-hunk { margin: 0; padding: 6px 10px; font-size: 11.5px; line-height: 1.45; overflow-x: auto; background: var(--bg); border-bottom: 1px solid var(--line-2); }
+.pc-hunk .a { color: #6fd08c; } .pc-hunk .d { color: #ef7b74; } .pc-hunk .h { color: var(--text-3); }
+.pc-c { padding: 8px 10px; }
+.pc-c.reply { border-top: 1px solid var(--line); padding-left: 28px; }
+.pc-h { display: flex; align-items: center; gap: 6px; font-size: 12.5px; margin-bottom: 4px; }
+.pc-av .avatar { position: static; margin: 0; width: 20px; height: 20px; box-shadow: none; font-size: 8px; }
+.pc-when { color: var(--text-3); font-size: 11.5px; }
+.pc-open { margin-left: auto; color: var(--text-3); cursor: pointer; }
+.pc-open:hover { color: var(--text); }
+.pc-rv { font-size: 11px; padding: 0 7px; border-radius: 99px; background: var(--bg-4); color: var(--text-2); }
+.pc-rv.ok { color: #6fd08c; background: color-mix(in srgb, #6fd08c 14%, transparent); }
+.pc-rv.bad { color: #ef7b74; background: color-mix(in srgb, #ef7b74 14%, transparent); }
+.pc-c .md { font-size: 13px; overflow-wrap: anywhere; }
+.pc-c .md p:last-child { margin-bottom: 0; }

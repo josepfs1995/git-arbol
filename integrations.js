@@ -244,6 +244,96 @@ const azure = {
 
 const ADAPTERS = { github, 'github-enterprise': github, gitlab, 'gitlab-self': gitlab, bitbucket, azure };
 
+// ---------- Comentarios de un pull request ----------
+// Devuelve hilos: { id, kind: 'comment' | 'review' | 'inline', state?, path?, line?, hunk?, resolved?, url?, comments: [{ id, author, date, body }] }
+const pages = async (url, opts, key) => {
+  // GitHub/GitLab devuelven arrays paginados con &page=N; Bitbucket, objetos con "next".
+  const out = [];
+  let next = url;
+  for (let i = 1; next && i <= 10; i++) {
+    const r = await req(next, opts);
+    if (Array.isArray(r)) { out.push(...r); next = r.length >= 100 ? `${url}&page=${i + 1}` : null; }
+    else { out.push(...(r[key || 'values'] || [])); next = r.next || null; }
+  }
+  return out;
+};
+const COMMENTS = {
+  async github(cfg, repo, n) {
+    const H = { headers: github.headers(cfg) }, base = `${github.api(cfg)}/repos/${repo.path}`;
+    const [issue, reviews, inline] = await Promise.all([
+      pages(`${base}/issues/${n}/comments?per_page=100`, H).catch(() => []),
+      pages(`${base}/pulls/${n}/reviews?per_page=100`, H).catch(() => []),
+      pages(`${base}/pulls/${n}/comments?per_page=100`, H).catch(() => []),
+    ]);
+    const c = x => ({ id: x.id, author: github.user(x.user), date: x.created_at || x.submitted_at, body: x.body || '' });
+    const threads = [
+      ...issue.map(x => ({ id: `i${x.id}`, kind: 'comment', url: x.html_url, comments: [c(x)] })),
+      ...reviews.filter(r => r.body || r.state !== 'COMMENTED').map(r => ({ id: `r${r.id}`, kind: 'review', state: reviewState(r.state), url: r.html_url, comments: [c(r)] })),
+    ];
+    const roots = new Map();
+    for (const x of inline.sort((a, b) => a.id - b.id)) {
+      const root = x.in_reply_to_id && roots.get(x.in_reply_to_id);
+      if (root) { root.comments.push(c(x)); roots.set(x.id, root); continue; }
+      const t = { id: `l${x.id}`, kind: 'inline', path: x.path, line: x.line || x.original_line, hunk: (x.diff_hunk || '').split('\n').slice(-6).join('\n'), outdated: x.position == null, url: x.html_url, comments: [c(x)] };
+      roots.set(x.id, t); threads.push(t);
+    }
+    return threads;
+  },
+  async gitlab(cfg, repo, n) {
+    const H = { headers: gitlab.headers(cfg) };
+    const ds = await pages(`${gitlab.api(cfg, repo)}/projects/${gitlab.pid(repo)}/merge_requests/${n}/discussions?per_page=100`, H);
+    return ds.map(d => {
+      const notes = (d.notes || []).filter(x => !x.system);
+      if (!notes.length) return null;
+      const pos = notes[0].position;
+      return {
+        id: `g${d.id}`, kind: pos ? 'inline' : 'comment', path: pos?.new_path || pos?.old_path, line: pos?.new_line || pos?.old_line,
+        resolved: notes[0].resolvable ? !!notes[0].resolved : undefined,
+        comments: notes.map(x => ({ id: x.id, author: gitlab.user(x.author), date: x.created_at, body: x.body || '' })),
+      };
+    }).filter(Boolean);
+  },
+  async bitbucket(cfg, repo, n) {
+    const all = await pages(`${bitbucket.api}/repositories/${repo.path}/pullrequests/${n}/comments?pagelen=100`, { headers: bitbucket.headers(cfg) });
+    const byId = new Map(), threads = [];
+    for (const x of all.filter(x => !x.deleted).sort((a, b) => a.id - b.id)) {
+      const cm = { id: x.id, author: bitbucket.user(x.user), date: x.created_on, body: x.content?.raw || '' };
+      const parent = x.parent && byId.get(x.parent.id);
+      if (parent) { parent.comments.push(cm); byId.set(x.id, parent); continue; }
+      const t = { id: `b${x.id}`, kind: x.inline ? 'inline' : 'comment', path: x.inline?.path, line: x.inline?.to || x.inline?.from, url: x.links?.html?.href, comments: [cm] };
+      byId.set(x.id, t); threads.push(t);
+    }
+    return threads;
+  },
+  async azure(cfg, repo, n) {
+    const r = await req(`${azure.base(repo)}/pullRequests/${n}/threads?api-version=7.0`, { headers: azure.headers(cfg) });
+    return (r.value || []).filter(t => !t.isDeleted).map(t => {
+      const comments = (t.comments || []).filter(x => x.commentType !== 'system' && !x.isDeleted && x.content);
+      if (!comments.length) return null;
+      return {
+        id: `a${t.id}`, kind: t.threadContext?.filePath ? 'inline' : 'comment', path: (t.threadContext?.filePath || '').replace(/^\//, '') || undefined,
+        line: t.threadContext?.rightFileStart?.line || t.threadContext?.leftFileStart?.line, resolved: t.status ? ['fixed', 'closed', 'wontFix', 'byDesign'].includes(t.status) : undefined,
+        comments: comments.map(x => ({ id: x.id, author: azure.user(x.author), date: x.publishedDate, body: x.content })),
+      };
+    }).filter(Boolean);
+  },
+};
+COMMENTS['github-enterprise'] = COMMENTS.github;
+COMMENTS['gitlab-self'] = COMMENTS.gitlab;
+
+async function prComments(profileId, remote, number) {
+  const { repo, provider, cfg } = resolve(profileId, remote);
+  if (!provider) throw new Error('Este remoto no tiene una integración compatible.');
+  try {
+    const threads = await COMMENTS[provider](cfg || {}, repo, number);
+    const first = t => new Date(t.comments[0]?.date || 0).getTime();
+    return threads.sort((a, b) => first(a) - first(b));
+  } catch (e) {
+    if (cfg?.token && [401, 403, 404].includes(e.status)) throw new Error(accessHint(provider, repo, cfg, e));
+    throw e;
+  }
+}
+
 // ---------- Datos para el formulario de pull request: revisores, asignados y etiquetas ----------
 const META = {
   async github(cfg, repo) {
@@ -560,4 +650,4 @@ async function prRequestCopilot(profileId, remote, number) {
   try { await requestCopilotApi(cfg, repo, number); return { ok: true }; } catch (e) { return { fallback: { repoArg }, error: e.message }; }
 }
 
-module.exports = { githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };
+module.exports = { _COMMENTS: COMMENTS, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };

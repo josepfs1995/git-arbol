@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('api', {
   integDeleteProfile: (pid) => ipcRenderer.invoke('integ:deleteProfile', pid),
   prList: (pid, dir) => ipcRenderer.invoke('pr:list', pid, dir),
   prDetail: (pid, dir, n) => ipcRenderer.invoke('pr:detail', pid, dir, n),
+  prComments: (pid, dir, n) => ipcRenderer.invoke('pr:comments', pid, dir, n),
   prMeta: (pid, dir, toRemote) => ipcRenderer.invoke('pr:meta', pid, dir, toRemote),
   prReview: (pid, dir, n, args) => ipcRenderer.invoke('pr:review', pid, dir, n, args),
   prCopilot: (pid, dir, n) => ipcRenderer.invoke('pr:copilot', pid, dir, n),
