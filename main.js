@@ -720,6 +720,34 @@ const actions = {
     return `${pattern} añadido a .gitignore`;
   },
   stashFile: (cwd, { path: file, message }) => git(cwd, ['stash', 'push', '--include-untracked', '-m', message || `Stash de ${file}`, '--', file]),
+  // Busca commits por SHA, mensaje (título y cuerpo) o autor en todas las ramas visibles.
+  async findCommits(cwd, { query = '', limit = 60 }) {
+    const q = query.trim();
+    if (!q) return [];
+    const fmt = '--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D%x1e';
+    const parse = (out, why) => out.split('\x1e').map(x => x.trim()).filter(Boolean).map(rec => {
+      const [hash, author, email, at, subject, refs] = rec.split('\x1f');
+      return { hash, author, email, avatar: avatarUrl(email), date: Number(at) * 1000, subject, refs: refs || '', why };
+    });
+    const found = [];
+    if (/^[0-9a-f]{4,40}$/i.test(q)) {
+      const full = (await git(cwd, ['rev-parse', '--verify', '-q', `${q}^{commit}`]).catch(() => '')).trim();
+      if (full) found.push(...parse(await git(cwd, ['log', '-1', fmt, full]), 'sha'));
+    }
+    const [byMsg, byAuthor] = await Promise.all([
+      git(cwd, ['log', ...VISIBLE_REFS, '-i', '--fixed-strings', `--grep=${q}`, `-n${limit}`, fmt]).catch(() => ''),
+      git(cwd, ['log', ...VISIBLE_REFS, '-i', '--fixed-strings', `--author=${q}`, `-n${limit}`, fmt]).catch(() => ''),
+    ]);
+    const seen = new Set(found.map(c => c.hash));
+    for (const c of [...parse(byMsg, 'mensaje'), ...parse(byAuthor, 'autor')]) if (!seen.has(c.hash)) { seen.add(c.hash); found.push(c); }
+    const pinned = found.filter(c => c.why === 'sha');
+    return [...pinned, ...found.filter(c => c.why !== 'sha').sort((a, b) => b.date - a.date)].slice(0, limit);
+  },
+  // Posición de un commit en el árbol (mismo orden que readCommits) para saber cuántos hay que cargar.
+  async commitIndex(cwd, { hash }) {
+    const out = await git(cwd, ['log', ...VISIBLE_REFS, '--date-order', '--format=%H']);
+    return out.split('\n').indexOf(hash);
+  },
   // Busca archivos en todo el historial (todas las ramas). Por defecto, solo los que se eliminaron en algún commit.
   async searchFiles(cwd, { query = '', deletedOnly = true }) {
     const terms = query.toLowerCase().replace(/\\/g, '/').split(/\s+/).filter(Boolean);
@@ -1196,6 +1224,16 @@ function createWindow() {
   // Captura de pantalla para pruebas: GIT_ARBOL_SHOT=salida.png [GIT_ARBOL_SHOT_JS=código]
   if (process.env.GIT_ARBOL_SHOT) {
     win.webContents.once('did-finish-load', () => setTimeout(async () => {
+      // GIT_ARBOL_SHOT_KEYS="Control+Shift+F": teclas reales enviadas a la ventana antes del script.
+      if (process.env.GIT_ARBOL_SHOT_PRE_JS) await win.webContents.executeJavaScript(process.env.GIT_ARBOL_SHOT_PRE_JS).catch(() => {});
+      if (process.env.GIT_ARBOL_KEYLOG) win.webContents.on('before-input-event', (_e, i) => console.log('KEY', i.type, i.key, i.code, i.control, i.shift));
+      for (const combo of (process.env.GIT_ARBOL_SHOT_KEYS || '').split(/\s+/).filter(Boolean)) {
+        const parts = combo.split('+'), keyCode = parts.pop(), modifiers = parts.map(m => m.toLowerCase());
+        win.focus(); win.webContents.focus();
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+        await new Promise(res => setTimeout(res, 600));
+      }
       if (process.env.GIT_ARBOL_SHOT_JS) {
         const r = await win.webContents.executeJavaScript(process.env.GIT_ARBOL_SHOT_JS).catch(e => 'ERR ' + e.message);
         console.log('JS:', JSON.stringify(r));

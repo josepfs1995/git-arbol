@@ -1438,6 +1438,7 @@ function wire() {
       if (!t?.data) return;
       if (a === 'refresh') { btn.classList.add('busy'); await refresh(); btn.classList.remove('busy'); return; }
       if (a === 'findFile') return searchDeletedFiles();
+      if (a === 'findCommit') return searchCommits();
       if (a === 'terminal') return window.api.action(t.path, 'openTerminal');
       if (a === 'branch') return newBranch();
       if (a === 'pullMenu') {
@@ -1568,6 +1569,7 @@ function wire() {
     const k = e.key.toLowerCase();
     if (e.ctrlKey && k === 'o') { e.preventDefault(); pickAndOpen(); }
     else if (e.ctrlKey && e.shiftKey && k === 'f') { e.preventDefault(); searchDeletedFiles(); }
+    else if (e.ctrlKey && k === 'g') { e.preventDefault(); searchCommits(); }
     else if (e.ctrlKey && k === 'f') { e.preventDefault(); search.focus(); search.select(); }
     else if (e.ctrlKey && k === 'w') { e.preventDefault(); if (tab()) closeTab(state.active); }
     else if (e.ctrlKey && e.key === 'Tab' && state.tabs.length > 1) {
