@@ -1228,8 +1228,16 @@ function createWindow() {
       if (process.env.GIT_ARBOL_SHOT_PRE_JS) await win.webContents.executeJavaScript(process.env.GIT_ARBOL_SHOT_PRE_JS).catch(() => {});
       if (process.env.GIT_ARBOL_KEYLOG) win.webContents.on('before-input-event', (_e, i) => console.log('KEY', i.type, i.key, i.code, i.control, i.shift));
       for (const combo of (process.env.GIT_ARBOL_SHOT_KEYS || '').split(/\s+/).filter(Boolean)) {
-        const parts = combo.split('+'), keyCode = parts.pop(), modifiers = parts.map(m => m.toLowerCase());
         win.focus(); win.webContents.focus();
+        const click = combo.match(/^click:(\d+),(\d+)$/);
+        if (click) {
+          const [x, y] = [Number(click[1]), Number(click[2])];
+          win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+          await new Promise(res => setTimeout(res, 400));
+          continue;
+        }
+        const parts = combo.split('+'), keyCode = parts.pop(), modifiers = parts.map(m => m.toLowerCase());
         win.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
         win.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
         await new Promise(res => setTimeout(res, 600));

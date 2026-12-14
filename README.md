@@ -29,9 +29,9 @@ Usa el `git` que ya tienes instalado: no cambia tu configuración ni tus reposit
 ### Ver y navegar el historial
 - **Árbol de commits** de todas las ramas con foto del autor, título, fecha y SHA. Los stashes y los cambios sin confirmar aparecen como nodos.
 - **¿La rama está en el origen?** Cada rama indica si existe en el remoto, si va por delante o por detrás (↑/↓) o si su rama remota se borró.
-- **Barra lateral con buscador** (Ctrl+F): ramas locales y remotas agrupadas por carpetas, pull requests, worktrees, stashes y etiquetas.
+- **Barra lateral con buscador** (Ctrl+F con el foco en la barra lateral): ramas locales y remotas agrupadas por carpetas, pull requests, worktrees, stashes y etiquetas.
 - **Pestañas**: un repositorio por pestaña (Ctrl+O para abrir, Ctrl+Tab para cambiar, Ctrl+W para cerrar).
-- **Buscar un commit** (Ctrl+G) por SHA, texto del mensaje o autor en todas las ramas, y saltar directo a él en el árbol (aunque sea muy antiguo).
+- **Buscar un commit** (Ctrl+F con el foco en el árbol, o Ctrl+G desde cualquier sitio) por SHA, texto del mensaje o autor en todas las ramas, y saltar directo a él en el árbol (aunque sea muy antiguo).
 - **Buscar archivos eliminados** (Ctrl+Shift+F): encuentra un archivo borrado en cualquier rama, mira todos sus cambios y restáuralo.
 
 ### Trabajar con ramas

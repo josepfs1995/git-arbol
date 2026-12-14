@@ -661,6 +661,7 @@ function renderGraph() {
   }
 }
 
+let focusArea = 'graph';
 function selectCommit(hash, scroll) {
   const t = tab();
   if (!t?.data) return;
@@ -1564,13 +1565,25 @@ function wire() {
   $('#tb-profile').onclick = profileMenu;
   // Si la foto del perfil no existe, se quedan las iniciales.
   document.addEventListener('error', e => { if (e.target.classList?.contains('pav-img')) e.target.remove(); }, true);
+  // Zona en la que está trabajando el usuario (último clic o foco): decide qué busca Ctrl+F.
+  const setArea = e => {
+    if (e.target.closest?.('#modal, #ctxmenu, .ctxsub')) return;
+    const a = e.target.closest?.('#sidebar') ? 'sidebar' : e.target.closest?.('#center, #detail') ? 'graph' : null;
+    if (a && a !== focusArea) { focusArea = a; document.body.dataset.area = a; }
+  };
+  document.addEventListener('mousedown', setArea, true);
+  document.addEventListener('focusin', setArea, true);
   document.addEventListener('keydown', e => {
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
     const k = e.key.toLowerCase();
     if (e.ctrlKey && k === 'o') { e.preventDefault(); pickAndOpen(); }
     else if (e.ctrlKey && e.shiftKey && k === 'f') { e.preventDefault(); searchDeletedFiles(); }
     else if (e.ctrlKey && k === 'g') { e.preventDefault(); searchCommits(); }
-    else if (e.ctrlKey && k === 'f') { e.preventDefault(); search.focus(); search.select(); }
+    else if (e.ctrlKey && k === 'f') {
+      // Ctrl+F depende de dónde estés: en la barra de ramas filtra ramas; en el árbol o el detalle busca commits.
+      e.preventDefault();
+      if (focusArea === 'sidebar' || !tab()?.data) { search.focus(); search.select(); } else searchCommits();
+    }
     else if (e.ctrlKey && k === 'w') { e.preventDefault(); if (tab()) closeTab(state.active); }
     else if (e.ctrlKey && e.key === 'Tab' && state.tabs.length > 1) {
       e.preventDefault();
