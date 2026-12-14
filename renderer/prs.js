@@ -305,8 +305,10 @@ async function fillJira(el, texts) {
     if (!r.connected || !el.isConnected) return;
     for (const i of r.issues) {
       if (i.error) { el.appendChild(h(`<span class="jira err" title="${esc(i.error)}">${esc(i.key)} · error</span>`)); continue; }
-      el.appendChild(h(`<a class="jira ${esc(i.statusColor || '')}" data-href="${esc(i.url)}" title="${esc(`${i.type || ''} ${i.key}\n${i.summary}\nEstado: ${i.status}${i.assignee ? '\nAsignado: ' + i.assignee : ''}`)}">
-        <b>${esc(i.key)}</b><span class="js">${esc(i.status || '')}</span><span class="jt">${esc(i.summary || '')}</span></a>`));
+      const chip = h(`<a class="jira ${esc(i.statusColor || '')}" title="${esc(`${i.type || ''} ${i.key}\n${i.summary}\nEstado: ${i.status}${i.assignee ? '\nAsignado: ' + i.assignee : ''}\n\nClic: ver la tarjeta`)}">
+        <b>${esc(i.key)}</b><span class="js">${esc(i.status || '')}</span><span class="jt">${esc(i.summary || '')}</span></a>`);
+      chip.onclick = e => { e.preventDefault(); e.stopPropagation(); jiraCard(i); };
+      el.appendChild(chip);
     }
   } catch { /* Jira es opcional */ }
 }
@@ -542,4 +544,39 @@ function commentsSection(t, pr, baseRef, headRef) {
     box.appendChild(el);
   }
   return box;
+}
+
+// ======================================================================
+// Tarjeta de Jira (descripción, datos y últimos comentarios)
+// ======================================================================
+function jiraCard(i) {
+  const when = d => (d ? `${relDate(new Date(d).getTime())} · ${fmtDate(new Date(d).getTime())}` : '');
+  const meta = [
+    ['Tipo', i.type], ['Estado', i.status], ['Prioridad', i.priority], ['Asignado', i.assignee || 'Sin asignar'], ['Informador', i.reporter],
+    ['Padre', i.parent ? `${i.parent.key} · ${i.parent.summary || ''}` : ''], ['Componentes', i.components?.join(', ')],
+    ['Versiones', i.fixVersions?.join(', ')], ['Etiquetas', i.labels?.join(', ')], ['Actualizada', when(i.updated)],
+  ].filter(([, v]) => v);
+  const dlg = h(`<div class="dialog jc-dlg">
+    <div class="fh-top"><h3><span class="jira ${esc(i.statusColor || '')}"><b>${esc(i.key)}</b><span class="js">${esc(i.status || '')}</span></span>${esc(i.summary || '')}</h3>
+      <button class="dt-x" data-x>${icon('close', 16)}</button></div>
+    <div class="jc-body"><div class="jc-meta">${meta.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join('')}</div>
+      <div class="pr-sec-h">Descripción</div><div class="md jc-desc">${i.description ? markdown(i.description) : '<i style="color:var(--text-3)">Sin descripción</i>'}</div>
+      ${i.comments?.length ? `<div class="pr-sec-h">Últimos comentarios (${i.comments.length} de ${i.commentCount})</div>
+        ${i.comments.map(c => `<div class="pc-thread"><div class="pc-c"><div class="pc-h"><b>${esc(c.author || '')}</b><span class="pc-when">${esc(when(c.date))}</span></div>
+          <div class="md">${markdown(c.body)}</div></div></div>`).join('')}` : ''}</div>
+    <div class="actions"><button class="secondary" data-copy>${icon('file', 14)} Copiar clave</button><button class="primary" data-open>${icon('external', 14)} Abrir en Jira</button></div></div>`);
+  const close = openModal(dlg);
+  $('[data-x]', dlg).onclick = () => close();
+  $('[data-copy]', dlg).onclick = () => { navigator.clipboard.writeText(i.key); toast(`${i.key} copiado`, 'ok'); };
+  $('[data-open]', dlg).onclick = () => window.api.openExternal(i.url);
+}
+
+// Claves de Jira en unos textos → datos de las incidencias (para la IA). Vacío si el perfil no tiene Jira.
+async function jiraContext(texts) {
+  const keys = [...new Set(texts.filter(Boolean).join(' ').match(JIRA_RE) || [])].filter(k => !NOT_JIRA.test(k)).slice(0, 5);
+  if (!keys.length) return [];
+  try {
+    const r = await window.api.jiraIssues(state.profileId, keys);
+    return r.connected ? r.issues.filter(i => !i.error) : [];
+  } catch { return []; }
 }

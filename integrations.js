@@ -465,6 +465,31 @@ async function requestCopilotApi(cfg, repo, n) {
 }
 
 
+// Convierte el formato wiki de Jira a markdown sencillo (el que entiende el visor de la app).
+function jiraWikiToMd(t) {
+  if (!t) return '';
+  const blocks = [];
+  t = t.replace(/\r\n/g, '\n')
+    .replace(/\{(code|noformat)(?::[^}]*)?\}([\s\S]*?)\{\1\}/g, (_, _k, code) => { blocks.push(code.replace(/^\n|\n$/g, '')); return `\u0000${blocks.length - 1}\u0000`; });
+  t = t.split('\n').map(l => l
+    .replace(/^(#+)\s+/, (_, s) => '  '.repeat(s.length - 1) + '1. ')
+    .replace(/^h([1-6])\.\s+/, (_, n) => '#'.repeat(Number(n)) + ' ')
+    .replace(/^bq\.\s+/, '> ')
+    .replace(/^(\*+)\s+/, (_, s) => '  '.repeat(s.length - 1) + '- ')
+    .replace(/^\|\|(.*)\|\|$/, (_, c) => '| ' + c.split('||').map(x => `**${x.trim()}**`).join(' | ') + ' |')
+  ).join('\n')
+    .replace(/\{\{([^}]+)\}\}/g, '`$1`')
+    .replace(/(^|[\s(])\*(\S(?:[^*\n]*\S)?)\*(?=[\s).,:;!?]|$)/gm, '$1**$2**')
+    .replace(/(^|[\s(])-(\S(?:[^-\n]*\S)?)-(?=[\s).,:;!?]|$)/gm, '$1~~$2~~')
+    .replace(/\[([^|\]\n]+)\|(https?:\/\/[^\]\s]+)[^\]]*\]/g, '[$1]($2)')
+    .replace(/\[(https?:\/\/[^\]\s|]+)\]/g, '$1')
+    .replace(/\[~([^\]]+)\]/g, '@$1')
+    .replace(/!([^!\n|]+\.(?:png|jpe?g|gif|bmp|svg|webp))(?:\|[^!]*)?!/gi, '_(imagen: $1)_')
+    .replace(/\{color(?::[^}]*)?\}/g, '').replace(/\{panel(?::[^}]*)?\}/g, '').replace(/\{quote\}/g, '')
+    .replace(/\n{3,}/g, '\n\n');
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => '\n```\n' + blocks[Number(i)] + '\n```\n').trim();
+}
+
 const jira = {
   base: cfg => `https://${normHost(cfg.host)}`,
   ver: kind => (kind === 'jira-cloud' ? '3' : '2'),
@@ -473,12 +498,19 @@ const jira = {
     const u = await req(`${jira.base(cfg)}/rest/api/${jira.ver(kind)}/myself`, { headers: jira.headers(cfg, kind) });
     return { login: u.emailAddress || u.name, name: u.displayName, avatar: u.avatarUrls?.['48x48'] };
   },
+  // Se usa la API v2 también en Cloud: devuelve la descripción en formato wiki (texto), más fácil de mostrar que ADF.
   async issue(cfg, kind, key) {
-    const i = await req(`${jira.base(cfg)}/rest/api/${jira.ver(kind)}/issue/${encodeURIComponent(key)}?fields=summary,status,issuetype,assignee,priority`, { headers: jira.headers(cfg, kind) });
+    const fields = 'summary,status,issuetype,assignee,reporter,priority,description,labels,components,fixVersions,parent,created,updated,comment';
+    const i = await req(`${jira.base(cfg)}/rest/api/2/issue/${encodeURIComponent(key)}?fields=${fields}`, { headers: jira.headers(cfg, kind) });
     const f = i.fields || {};
+    const comments = (f.comment?.comments || []).slice(-5).map(c => ({ author: c.author?.displayName, date: c.created, body: jiraWikiToMd(c.body || '') }));
     return {
       key: i.key, summary: f.summary, status: f.status?.name, statusColor: f.status?.statusCategory?.colorName,
-      type: f.issuetype?.name, assignee: f.assignee?.displayName, priority: f.priority?.name, url: `${jira.base(cfg)}/browse/${i.key}`,
+      type: f.issuetype?.name, assignee: f.assignee?.displayName, reporter: f.reporter?.displayName, priority: f.priority?.name,
+      labels: f.labels || [], components: (f.components || []).map(c => c.name), fixVersions: (f.fixVersions || []).map(v => v.name),
+      parent: f.parent ? { key: f.parent.key, summary: f.parent.fields?.summary } : null,
+      created: f.created, updated: f.updated, description: jiraWikiToMd(typeof f.description === 'string' ? f.description : ''),
+      comments, commentCount: f.comment?.total || 0, url: `${jira.base(cfg)}/browse/${i.key}`,
     };
   },
 };
@@ -650,4 +682,4 @@ async function prRequestCopilot(profileId, remote, number) {
   try { await requestCopilotApi(cfg, repo, number); return { ok: true }; } catch (e) { return { fallback: { repoArg }, error: e.message }; }
 }
 
-module.exports = { _COMMENTS: COMMENTS, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };
+module.exports = { _COMMENTS: COMMENTS, _jiraWikiToMd: jiraWikiToMd, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };

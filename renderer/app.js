@@ -791,7 +791,8 @@ async function renderDetail() {
   if (t.explain[hash]) {
     const ex = typeof t.explain[hash] === 'string' ? { text: t.explain[hash] } : t.explain[hash];
     const by = ex.by ? `<span class="by" title="Generado ${ex.at ? fmtDate(ex.at) : ''}">${esc(ex.by)}</span>` : '';
-    const box = h(`<div class="dt-ai"><div class="h">${icon('sparkle', 14)}Explicación (IA)${by}</div><div class="md">${markdown(ex.text)}</div></div>`);
+    const jx = ex.jira?.length ? `<span class="by jx" title="La explicación usó estas tareas de Jira como contexto">+ Jira ${esc(ex.jira.join(', '))}</span>` : '';
+    const box = h(`<div class="dt-ai"><div class="h">${icon('sparkle', 14)}Explicación (IA)${jx}${by}</div><div class="md">${markdown(ex.text)}</div></div>`);
     sc.appendChild(box);
   }
   const author = h(`<div class="dt-author"><div class="who"><div class="name">${esc(c.author)}</div>
@@ -1086,6 +1087,7 @@ function branchMenu(e, ref) {
   }
   items.push([icon('branch', 14) + `Crear rama desde ${r.name}…${d.status.total ? ' (guarda tus cambios en stash)' : ''}`, () => newBranchFrom(r.name)]);
   if (r.kind === 'L') items.push([icon('worktree', 14) + 'Crear worktree con esta rama', () => newWorktree(r.name)]);
+  items.push([icon('sparkle', 14) + `Explicar rama con IA (commits respecto a ${guessBaseBranch(r.kind === 'L' ? r.name : r.branch)})…`, () => explainBranch(r.name)]);
   if (d.remotes.length) items.push([icon('pr', 14) + `Crear pull request desde ${r.branch}…`, () => prDialog(r.branch, guessBaseBranch(r.branch))]);
   if (hash) items.push([icon('tag', 14) + 'Crear etiqueta aquí…', () => createTagDlg(hash, r.name)]);
   items.push('-');
@@ -1202,6 +1204,7 @@ function aiMenu(e) {
       id === cur ? 'cur' : '',
     ]),
     '-',
+    [icon('sparkle', 14) + 'Explicar la rama actual…', () => explainBranch()],
     [icon('gear', 14) + 'Configurar IA…', () => aiSettings()],
   ]);
 }
@@ -1218,7 +1221,9 @@ async function explainCommit(hash, btn) {
   if (btn) { btn.disabled = true; btn.classList.add('busy'); btn.lastChild.textContent = 'Pensando…'; }
   try {
     const ai = await ensureAi(), by = aiLabel();
-    t.explain[hash] = { text: await window.api.action(t.path, 'aiExplainCommit', { ai, hash }), by, at: new Date().toISOString() };
+    const jira = await jiraContext([t.showCache.get(hash)?.body]);
+    const text = await window.api.action(t.path, 'aiExplainCommit', { ai, hash, jira });
+    t.explain[hash] = { text, by, at: new Date().toISOString(), jira: jira.map(i => i.key) };
   } catch (e) { toast(cleanErr(e), 'err'); }
   if (tab() === t && t.selected === hash) renderDetail();
 }
@@ -1630,3 +1635,60 @@ function wire() {
   await activateTab(Math.min(Math.max(p.active || 0, 0), state.tabs.length - 1));
   for (const p of await window.api.argv()) await openRepo(p);
 })();
+
+// ======================================================================
+// Explicar una rama completa con IA (todos sus commits respecto a la base)
+// ======================================================================
+async function explainBranch(branch, base) {
+  const t = tab(), d = t.data;
+  branch = branch || d.branches.local.find(b => b.current)?.name;
+  if (!branch) { toast('No hay una rama seleccionada.', 'err'); return; }
+  const short = branch.replace(/^[^/]+\//, m => (d.remotes.some(r => `${r.name}/` === m) ? '' : m));
+  base = base || guessBaseBranch(short);
+  const names = [...new Set([...d.branches.local.map(b => b.name), ...d.branches.remote.map(r => r.name)])].sort();
+  const dlg = h(`<div class="dialog eb-dlg">
+    <div class="fh-top"><h3>${icon('sparkle', 16)} Explicar rama con IA</h3><button class="dt-x" data-x>${icon('close', 16)}</button></div>
+    <div class="eb-row"><label>Rama</label><code>${esc(branch)}</code><label>comparada con</label>
+      <input list="eb-bases" class="eb-base" value="${esc(base)}" spellcheck="false"><datalist id="eb-bases">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+      <button class="primary" data-go>${icon('sparkle', 14)} Explicar</button></div>
+    <div class="eb-info"></div><div class="jira-row eb-jira"></div><div class="eb-out"></div>
+    <div class="actions"><span class="eb-by"></span><span class="grow"></span><button class="secondary" data-copy disabled>Copiar</button><button class="secondary" data-close>Cerrar</button></div></div>`);
+  const close = openModal(dlg);
+  $('[data-x]', dlg).onclick = $('[data-close]', dlg).onclick = () => close();
+  const out = $('.eb-out', dlg), info = $('.eb-info', dlg), go = $('[data-go]', dlg), jiraRow = $('.eb-jira', dlg);
+  let text = '';
+  $('[data-copy]', dlg).onclick = () => { navigator.clipboard.writeText(text); toast('Explicación copiada', 'ok'); };
+  const cacheKey = () => `${branch}..${$('.eb-base', dlg).value.trim()}`;
+  t.branchExplain = t.branchExplain || {};
+  const show = r => {
+    text = r.text;
+    out.innerHTML = `<div class="dt-ai"><div class="h">${icon('sparkle', 14)}Explicación de ${r.commits} commit(s)<span class="by" title="Generado ${fmtDate(r.at)}">${esc(r.by)}</span></div><div class="md">${markdown(r.text)}</div></div>`;
+    $('.eb-by', dlg).textContent = r.jira?.length ? `Con contexto de Jira: ${r.jira.join(', ')}` : '';
+    $('[data-copy]', dlg).disabled = false;
+  };
+  const run = async () => {
+    const b = $('.eb-base', dlg).value.trim();
+    if (!b) return;
+    go.disabled = true; go.classList.add('busy'); go.lastChild.textContent = ' Pensando…';
+    out.innerHTML = ''; jiraRow.innerHTML = ''; info.textContent = 'Leyendo los commits…';
+    try {
+      const log = await window.api.action(t.path, 'rangeLog', { base: b, head: branch });
+      if (!log.count) throw new Error(`${branch} no tiene commits que no estén ya en ${b}.`);
+      fillJira(jiraRow, [branch, log.text]);
+      const jira = await jiraContext([branch, log.text]);
+      info.textContent = `${log.count} commit(s) de ${branch} que no están en ${b}${jira.length ? ` · usando ${jira.length} tarea(s) de Jira como contexto` : ''}. Generando con ${aiLabel()}…`;
+      const ai = await ensureAi(), by = aiLabel();
+      const r = await window.api.action(t.path, 'aiExplainBranch', { ai, branch, base: b, jira });
+      const res = { ...r, by, at: new Date().toISOString(), jira: jira.map(i => i.key) };
+      t.branchExplain[cacheKey()] = res;
+      info.textContent = `${log.count} commit(s) de ${branch} que no están en ${b}.`;
+      show(res);
+    } catch (e) { info.textContent = ''; out.innerHTML = `<div class="side-empty">${esc(cleanErr(e))}</div>`; }
+    go.disabled = false; go.classList.remove('busy'); go.lastChild.textContent = ' Explicar';
+  };
+  go.onclick = run;
+  $('.eb-base', dlg).onkeydown = e => { if (e.key === 'Enter') run(); };
+  const prev = t.branchExplain[cacheKey()];
+  if (prev) { show(prev); fillJira(jiraRow, [branch, ...(prev.jira || [])]); info.textContent = 'Explicación anterior (pulsa Explicar para regenerarla).'; }
+  else run();
+}

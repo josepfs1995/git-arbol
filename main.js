@@ -485,12 +485,37 @@ async function aiCommitMessage(cwd, cfg) {
   return { ...parseJsonReply(await aiChat(cfg, COMMIT_SYSTEM, user, true)), scope };
 }
 
-async function aiExplainCommit(cwd, cfg, hash) {
+// Texto de las tareas de Jira relacionadas, para dar contexto a la IA.
+function jiraPrompt(jira) {
+  if (!jira?.length) return '';
+  return '\n\nTAREAS DE JIRA RELACIONADAS (lo que se pidió):\n' + jira.map(i => [
+    `[${i.key}] ${i.summary || ''} (${[i.type, i.status].filter(Boolean).join(', ')})`,
+    i.parent ? `Épica/padre: ${i.parent.key} ${i.parent.summary || ''}` : '',
+    i.description ? `Descripción:\n${cut(i.description, 3000)}` : 'Sin descripción.',
+  ].filter(Boolean).join('\n')).join('\n\n');
+}
+const JIRA_RULE = ' Si se dan tareas de Jira, añade al final un apartado "**Relación con Jira**" que explique en 2-4 viñetas qué parte de lo pedido cubren estos cambios y qué parece faltar o diferir; no inventes requisitos que no estén en la tarea.';
+
+async function aiExplainCommit(cwd, cfg, hash, jira) {
   const head = await git(cwd, ['show', '-s', '--format=Título: %s%n%n%b', hash]);
   const patch = await git(cwd, ['show', '--first-parent', '--no-ext-diff', '-M', '-U3', '--format=', hash]);
-  const show = `${head.trim()}\n\nCambios (AÑADE = código nuevo, ELIMINA = código que se quita, ANTES → DESPUÉS):\n${readableDiff(patch)}`;
-  const system = 'Explica en español, de forma concisa y clara, qué hace este commit. "AÑADE" son líneas nuevas, "ELIMINA" líneas quitadas y en "CAMBIA" el bloque DESPUÉS es el código resultante. Describe exactamente lo que ocurre, aunque parezca un error. Formato markdown: un párrafo de resumen de 1-2 frases, una línea en blanco y después una lista con viñetas "- " (una por cambio principal, por archivo o área). Usa `código` para nombres de archivos, métodos y fragmentos de código, y **negrita** solo para lo importante. Sin encabezados (#).';
-  return (await aiChat(cfg, system, cut(show, 16000), false)).replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  const show = `${head.trim()}\n\nCambios (AÑADE = código nuevo, ELIMINA = código que se quita, ANTES → DESPUÉS):\n${cut(readableDiff(patch), 14000)}${jiraPrompt(jira)}`;
+  const system = 'Explica en español, de forma concisa y clara, qué hace este commit. "AÑADE" son líneas nuevas, "ELIMINA" líneas quitadas y en "CAMBIA" el bloque DESPUÉS es el código resultante. Describe exactamente lo que ocurre, aunque parezca un error. Formato markdown: un párrafo de resumen de 1-2 frases, una línea en blanco y después una lista con viñetas "- " (una por cambio principal, por archivo o área). Usa `código` para nombres de archivos, métodos y fragmentos de código, y **negrita** solo para lo importante. Sin encabezados (#).' + (jira?.length ? JIRA_RULE : '');
+  return (await aiChat(cfg, system, cut(show, 20000), false)).replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+}
+
+// Explica todos los commits de una rama respecto a su rama base (lo que aportaría al fusionarla).
+async function aiExplainBranch(cwd, cfg, { branch, base, jira }) {
+  const b = await resolveRef(cwd, base);
+  const log = await git(cwd, ['log', '--no-merges', '--format=- %h %s (%an, %ad)', '--date=short', `${b}..${branch}`]);
+  if (!log.trim()) throw new Error(`${branch} no tiene commits que no estén ya en ${base}.`);
+  const n = log.trim().split('\n').length;
+  const stat = await git(cwd, ['diff', '--stat=120', `${b}...${branch}`]);
+  const diff = await git(cwd, ['diff', '--no-ext-diff', '-M', '-U2', `${b}...${branch}`]);
+  const user = `Rama: ${branch}\nRama base: ${base}\n\nCommits (${n}, del más reciente al más antiguo):\n${cut(log, 5000)}\n\nArchivos:\n${cut(stat, 3000)}\n\nCambios en conjunto (AÑADE = código nuevo, ELIMINA = código que se quita, ANTES → DESPUÉS):\n${cut(readableDiff(diff), 16000)}${jiraPrompt(jira)}`;
+  const system = 'Explica en español qué aporta esta rama completa respecto a su rama base, para alguien que va a revisarla. "AÑADE" son líneas nuevas, "ELIMINA" líneas quitadas y en "CAMBIA" el bloque DESPUÉS es el código resultante. Describe lo que ocurre de verdad, aunque parezca un error. Formato markdown con estos apartados en negrita (sin encabezados #): **Resumen** (2-3 frases), **Cambios principales** (viñetas agrupadas por área o funcionalidad, no por commit), **Puntos a revisar** (riesgos, cambios de comportamiento, migraciones, posibles errores; omítelo si no hay nada relevante). Usa `código` para archivos, clases y métodos.' + (jira?.length ? JIRA_RULE : '');
+  const text = (await aiChat(cfg, system, cut(user, 26000), false)).replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  return { text, commits: n };
 }
 
 async function aiPullRequest(cwd, cfg, { source, target, template }) {
@@ -1071,7 +1096,14 @@ const actions = {
     return '';
   },
   aiCommitMessage: (cwd, { ai }) => aiCommitMessage(cwd, ai),
-  aiExplainCommit: (cwd, { ai, hash }) => aiExplainCommit(cwd, ai, hash),
+  aiExplainCommit: (cwd, { ai, hash, jira }) => aiExplainCommit(cwd, ai, hash, jira),
+  aiExplainBranch: (cwd, { ai, branch, base, jira }) => aiExplainBranch(cwd, ai, { branch, base, jira }),
+  async rangeLog(cwd, { base, head }) {
+    const b = await resolveRef(cwd, base);
+    const text = await git(cwd, ['log', '--no-merges', '--format=%s%n%b', '-n', '300', `${b}..${head}`]);
+    const count = Number((await git(cwd, ['rev-list', '--no-merges', '--count', `${b}..${head}`])).trim()) || 0;
+    return { count, text: text.slice(0, 20000) };
+  },
   aiPullRequest: (cwd, { ai, source, target, template }) => aiPullRequest(cwd, ai, { source, target, template }),
   aiReviewPr: (cwd, { ai, ...args }) => aiReviewPr(cwd, ai, args),
 };

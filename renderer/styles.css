@@ -712,3 +712,32 @@ button.rv:disabled { opacity: .45; cursor: default; }
 .pc-rv.bad { color: #ef7b74; background: color-mix(in srgb, #ef7b74 14%, transparent); }
 .pc-c .md { font-size: 13px; overflow-wrap: anywhere; }
 .pc-c .md p:last-child { margin-bottom: 0; }
+
+/* Tarjeta de Jira */
+.jira { cursor: pointer; }
+.jc-dlg { width: min(860px, 94vw); max-height: 88vh; display: flex; flex-direction: column; }
+.jc-dlg h3 { display: flex; align-items: center; gap: 10px; white-space: normal !important; line-height: 1.35; }
+.jc-dlg h3 .jira { flex: none; }
+.jc-body { overflow-y: auto; flex: 1; padding-right: 4px; }
+.jc-meta { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 14px; margin: 4px 0 14px; }
+.jc-meta div { display: flex; flex-direction: column; font-size: 12.5px; }
+.jc-meta span { color: var(--text-3); font-size: 11px; }
+.jc-desc { margin-bottom: 14px; overflow-wrap: anywhere; }
+.jc-dlg .pr-sec-h { margin: 8px 0 6px; }
+
+/* Explicar rama */
+.eb-dlg { width: min(900px, 94vw); max-height: 90vh; display: flex; flex-direction: column; }
+.eb-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.eb-row label { color: var(--text-3); font-size: 12px; }
+.eb-row code { background: var(--bg-3); padding: 2px 8px; border-radius: 4px; }
+.eb-base { flex: 1; min-width: 180px; }
+.eb-info { color: var(--text-3); font-size: 12px; min-height: 16px; }
+.eb-jira { margin: 6px 0; }
+.eb-out { overflow-y: auto; flex: 1; min-height: 60px; }
+.eb-out .dt-ai { margin: 0; }
+.eb-by { color: var(--text-3); font-size: 12px; }
+.dt-ai .by.jx { margin-left: 6px; color: #4c9aff; }
+.jc-dlg .actions button, .eb-dlg .actions button, .eb-row button { display: inline-flex; align-items: center; gap: 6px; }
+.eb-dlg .actions { display: flex; align-items: center; gap: 8px; }
+.eb-base { background: var(--bg-3); border: 1px solid var(--line-2); color: var(--text); border-radius: 5px; padding: 5px 8px; font: inherit; outline: none; }
+.eb-base:focus { border-color: var(--accent); }
