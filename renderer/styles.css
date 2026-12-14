@@ -834,3 +834,8 @@ button.rv:disabled { opacity: .45; cursor: default; }
 .jbd-type.scrum { color: #4c9aff; } .jbd-type.kanban { color: #36b37e; }
 .jbd-dlg .actions { display: flex; align-items: center; gap: 8px; } .jbd-dlg .actions .grow { flex: 1; }
 .jr-proj { max-width: 130px; }
+
+.jr-pf { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 10px 6px 22px; }
+.jr-pf button { background: none; border: 1px solid var(--line-2); color: var(--text-3); border-radius: 4px; padding: 0 7px; font-size: 11px; cursor: pointer; line-height: 18px; }
+.jr-pf button:hover { color: var(--text); }
+.jr-pf button.on { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--text); border-color: var(--accent); }

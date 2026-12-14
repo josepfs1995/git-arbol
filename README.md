@@ -49,7 +49,7 @@ Usa el `git` que ya tienes instalado: no cambia tu configuración ni tus reposit
 ### Pull requests e integraciones
 - **Integraciones por perfil**: GitHub, GitHub Enterprise, GitLab, Bitbucket, Azure DevOps y Jira. Cada perfil tiene sus propias cuentas, pestañas y autor de commits.
 - **Pull requests abiertos**: los tuyos, los asignados y los que esperan tu revisión, con su descripción, archivos y diferencias.
-- **Tareas de Jira en la barra lateral**: eliges el tablero de Jira de cada repositorio (opcionalmente solo el sprint activo) y ves sus tareas sin asignar o las tuyas. Clic para ver la tarjeta; marca las que ya tienen rama.
+- **Tareas de Jira en la barra lateral**: eliges el tablero de Jira de cada repositorio (opcionalmente solo el sprint activo) y ves sus tareas sin asignar o las tuyas, filtrando por proyecto (el filtro se guarda por repositorio). Clic para ver la tarjeta; marca las que ya tienen rama.
 - **Rama desde un ticket**: crea `feature/ABC-123-descripcion` (o `bugfix/`, según el tipo y las convenciones del repo) desde la base actualizada, y opcionalmente te asigna la tarea en Jira.
 - **Tarjetas de Jira**: clic en la clave de una tarea (en un commit o en un PR) para ver su descripción con formato, las imágenes adjuntas (ampliables), los demás adjuntos, sus datos y los últimos comentarios.
 - **Explicar rama con IA**: resume todos los commits de una rama respecto a su base (resumen, cambios principales y puntos a revisar). Desde el clic derecho en una rama o el menú de IA.

@@ -19,13 +19,17 @@ async function loadJira(t = tab(), force = false) {
   if (!t?.data) return;
   if (!force && t.jira && (t.jira.state === 'loading' || Date.now() - t.jira.at < 180e3)) return;
   const cfg = jiraCfgOf(t), mode = cfg.mode || 'unassigned';
-  const sig = `${mode}|${cfg.board?.id || ''}|${cfg.sprintOnly ? 1 : 0}`;
+  const sig = `${mode}|${cfg.board?.id || ''}|${cfg.sprintOnly ? 1 : 0}|${(cfg.projects || []).join(',')}`;
   const prev = t.jira?.mode === sig ? t.jira.data : null;
   t.jira = { state: 'loading', at: Date.now(), data: prev, mode: sig };
   if (t === tab()) renderSidebar();
   try {
-    const data = await window.api.jiraSearch(state.profileId, { mode, board: cfg.board?.id, sprintOnly: !!cfg.sprintOnly });
+    const data = await window.api.jiraSearch(state.profileId, { mode, board: cfg.board?.id, sprintOnly: !!cfg.sprintOnly, projects: cfg.projects || [] });
     t.jira = { state: 'ok', at: Date.now(), data, mode: sig };
+    // Proyectos vistos en este tablero, para ofrecerlos como filtro aunque luego se filtre.
+    const seen = new Set([...(cfg.knownProjects || []), ...(data.issues || []).map(i => i.key.split('-')[0])]);
+    const known = [...seen].sort();
+    if (known.join() !== (cfg.knownProjects || []).join()) { cfg.knownProjects = known; persist(); }
   } catch (e) {
     t.jira = { state: 'error', at: Date.now(), error: cleanErr(e), data: prev, mode: sig };
   }
@@ -65,6 +69,26 @@ function jiraSection() {
     });
     $('.jr-proj', bar).onclick = () => jiraBoardDlg(t);
     box.appendChild(bar);
+    // Filtro por proyecto (se guarda por repositorio).
+    const known = [...new Set([...(cfg.knownProjects || []), ...(cfg.projects || [])])].sort();
+    if (known.length > 1 || cfg.projects?.length) {
+      const sel = new Set(cfg.projects || []);
+      const pf = h(`<div class="jr-pf" title="Filtrar por proyecto (se guarda para este repositorio)"><button data-p="" class="${sel.size ? '' : 'on'}">Todos</button>
+        ${known.map(p => `<button data-p="${esc(p)}" class="${sel.has(p) ? 'on' : ''}">${esc(p)}</button>`).join('')}</div>`);
+      $$('button', pf).forEach(b => {
+        b.onclick = e => {
+          e.stopPropagation();
+          const p = b.dataset.p;
+          if (!p) sel.clear();
+          else if (e.ctrlKey || e.metaKey) sel.has(p) ? sel.delete(p) : sel.add(p);
+          else if (sel.size === 1 && sel.has(p)) sel.clear();
+          else { sel.clear(); sel.add(p); }
+          cfg.projects = [...sel]; persist(); loadJira(t, true);
+        };
+        if (b.dataset.p) b.title = `Ver solo ${b.dataset.p} · Ctrl+clic para elegir varios`;
+      });
+      box.appendChild(pf);
+    }
     if (!st || (st.state === 'loading' && !st.data)) return msg('Cargando tareas…');
     if (st.state === 'error') msg(`${esc(st.error)}<br><u>Reintentar</u>`, () => loadJira(t, true), 'pr-err');
     if (st.data && !all.length && st.state !== 'error') msg(mode === 'mine' ? 'No tienes tareas abiertas en este tablero.' : 'No hay tareas sin asignar en este tablero.');
@@ -170,6 +194,7 @@ function jiraBoardDlg(t) {
   dlg.onsubmit = e => {
     e.preventDefault();
     if (!sel) { list.prepend(h('<div class="side-empty pr-err">Elige un tablero de la lista.</div>')); return; }
+    if (cfg.board?.id !== sel.id) { delete cfg.knownProjects; delete cfg.projects; }
     cfg.board = { id: sel.id, name: sel.name, type: sel.type, project: sel.project };
     cfg.sprintOnly = sprint.checked && sel.type === 'scrum';
     persist(); close(); loadJira(t, true);

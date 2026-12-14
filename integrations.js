@@ -718,13 +718,14 @@ function jiraCfg(profileId) {
 }
 
 // Tareas de Jira para la barra lateral. mode: 'unassigned' | 'mine'. projects: claves de proyecto (PEGA, AMP…).
-async function jiraSearch(profileId, { mode = 'unassigned', board, sprintOnly = false, max = 50 } = {}) {
+async function jiraSearch(profileId, { mode = 'unassigned', board, sprintOnly = false, projects = [], max = 50 } = {}) {
   const j = jiraCfg(profileId);
   if (!j) return { connected: false, issues: [] };
   const id = Number(board);
   if (!Number.isInteger(id) || id <= 0) return { connected: true, needsBoard: true, issues: [] };
   const who = mode === 'mine' ? 'assignee = currentUser()' : 'assignee is EMPTY';
-  const jql = `${who} AND statusCategory != Done${sprintOnly ? ' AND sprint in openSprints()' : ''} ORDER BY priority DESC, updated DESC`;
+  const keys = [...new Set((projects || []).map(x => String(x).toUpperCase()).filter(x => /^[A-Z][A-Z0-9_]{0,19}$/.test(x)))];
+  const jql = `${keys.length ? `project in (${keys.join(',')}) AND ` : ''}${who} AND statusCategory != Done${sprintOnly ? ' AND sprint in openSprints()' : ''} ORDER BY priority DESC, updated DESC`;
   try {
     const issues = await jira.boardIssues(j.cfg, j.kind, id, jql, Math.min(100, max));
     return { connected: true, jql, issues: issues.map(i => jira.brief(j.cfg, i)) };
