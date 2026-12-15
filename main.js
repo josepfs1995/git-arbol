@@ -205,8 +205,9 @@ async function readStatus(cwd) {
   const gp = async n => path.resolve(cwd, (await git(cwd, ['rev-parse', '--git-path', n])).trim());
   const merging = fs.existsSync(await gp('MERGE_HEAD'));
   const rebasing = fs.existsSync(await gp('rebase-merge')) || fs.existsSync(await gp('rebase-apply'));
+  const picking = fs.existsSync(await gp('CHERRY_PICK_HEAD'));
   const total = new Set([...staged, ...unstaged, ...conflicts].map(f => f.path)).size;
-  return { head, staged, unstaged, conflicts, total, merging, rebasing };
+  return { head, staged, unstaged, conflicts, total, merging, rebasing, picking };
 }
 
 function parseRemoteUrl(url) {
@@ -1155,6 +1156,32 @@ const actions = {
     return git(cwd, ['merge', '--no-edit', source]);
   },
   rebase: (cwd, { source, target }) => git(cwd, ['rebase', target, source]),
+  // Cherry-pick de uno o varios commits sobre la rama actual. Un merge se aplica respecto a su primer padre (-m 1).
+  async cherryPick(cwd, { hashes, noCommit, recordOrigin }) {
+    const list = (hashes || []).filter(h => /^[0-9a-f]{7,40}$/i.test(h));
+    if (!list.length) throw new Error('No hay commits para el cherry-pick.');
+    const args = ['cherry-pick'];
+    if (noCommit) args.push('--no-commit');
+    if (recordOrigin && !noCommit) args.push('-x');
+    if (list.length === 1) {
+      const parents = (await git(cwd, ['rev-list', '--parents', '-n1', list[0]])).trim().split(' ').length - 1;
+      if (parents > 1) args.push('-m', '1');
+    }
+    try {
+      return await git(cwd, [...args, ...list]);
+    } catch (e) {
+      if (/previous cherry-pick is now empty|nothing to commit|is now empty/i.test(e.message)) {
+        await git(cwd, ['cherry-pick', '--skip']).catch(() => {});
+        throw new Error('Los cambios de ese commit ya están en la rama actual: no hay nada que aplicar.');
+      }
+      if (/conflict|could not apply|after resolving the conflicts/i.test(e.message)) {
+        throw new Error('El cherry-pick tiene conflictos. Resuélvelos, prepara los archivos y pulsa "Continuar" en la barra superior (o "Abortar" para deshacerlo).');
+      }
+      throw e;
+    }
+  },
+  cherryPickContinue: cwd => git(cwd, ['-c', 'core.editor=true', 'cherry-pick', '--continue'], { GIT_EDITOR: 'true' }),
+  cherryPickAbort: cwd => git(cwd, ['cherry-pick', '--abort']),
   mergeAbort: cwd => git(cwd, ['merge', '--abort']),
   mergeContinue: cwd => git(cwd, ['commit', '--no-edit']),
   rebaseAbort: cwd => git(cwd, ['rebase', '--abort']),

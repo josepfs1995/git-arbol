@@ -322,9 +322,9 @@ function renderToolbar() {
 
 function renderBanner() {
   const b = $('#banner'), s = tab()?.data?.status;
-  if (!s || (!s.merging && !s.rebasing)) { b.classList.add('hidden'); return; }
-  const kind = s.merging ? 'merge' : 'rebase';
-  b.innerHTML = `<b>${kind === 'merge' ? 'Merge' : 'Rebase'} en curso.</b><span class="grow">${s.conflicts.length
+  if (!s || (!s.merging && !s.rebasing && !s.picking)) { b.classList.add('hidden'); return; }
+  const kind = s.picking ? 'cherryPick' : s.merging ? 'merge' : 'rebase';
+  b.innerHTML = `<b>${{ merge: 'Merge', rebase: 'Rebase', cherryPick: 'Cherry-pick' }[kind]} en curso.</b><span class="grow">${s.conflicts.length
     ? `${s.conflicts.length} archivo(s) con conflictos: resuélvelos, prepáralos y continúa.` : 'Sin conflictos pendientes: ya puedes continuar.'}</span>
     <button data-b="continue">Continuar</button><button data-b="abort">Abortar</button>`;
   $('[data-b="continue"]', b).onclick = () => run(kind + 'Continue', {}, `${kind} continuado`);
@@ -1249,11 +1249,46 @@ function commitMenu(e, hash) {
     c && k && (t.authorFilter?.size === 1 && t.authorFilter.has(k)
       ? [icon('close', 14) + 'Quitar filtro de autor', () => setAuthorFilter(t, [])]
       : [icon('search', 14) + `Ver solo commits de ${esc(c.author)}`, () => setAuthorFilter(t, [k])]),
+    cherryPickItem(hash),
     [icon('branch', 14) + 'Crear rama aquí', () => newBranch(hash)],
     [icon('worktree', 14) + 'Crear worktree aquí', () => newWorktree(hash)],
     [icon('sparkle', 14) + 'Explicar con IA', () => { selectCommit(hash); explainCommit(hash); }],
   ];
   menu(e, items);
+}
+
+// ---------- Cherry-pick ----------
+function cherryPickItem(hash) {
+  const d = tab()?.data;
+  if (!d || hash === d.head) return null;
+  const cur = d.branches.local.find(b => b.current)?.name || 'HEAD';
+  return [icon('merge', 14) + `Cherry-pick en ${esc(cur)}…`, () => cherryPickDlg(hash)];
+}
+
+function cherryPickDlg(hash) {
+  const t = tab(), d = t.data, c = d.commits.find(x => x.hash === hash);
+  const cur = d.branches.local.find(b => b.current)?.name;
+  const merge = (c?.parents.length || 0) > 1;
+  const dlg = h(`<form class="dialog cp-dlg"><h3>${icon('merge', 16)} Cherry-pick</h3>
+    <div class="cp-what"><b>${short(hash)}</b> ${esc(c?.subject || '')}<div class="cp-by">${esc(c?.author || '')}${c ? ' · ' + fmtDate(c.date) : ''}</div></div>
+    <p class="cp-txt">Se copiarán los cambios de este commit como un commit nuevo en <b>${esc(cur || 'HEAD (desacoplado)')}</b>.
+    ${merge ? '<br>Es un merge: se aplicarán sus cambios respecto a su primer padre (<code>-m 1</code>).' : ''}</p>
+    ${d.status.total ? '<p class="cp-warn">Tienes cambios sin confirmar: git puede negarse si tocan los mismos archivos.</p>' : ''}
+    <label class="chk"><input type="checkbox" name="x" ${settings.cherryX ? 'checked' : ''}> Añadir al mensaje «cherry picked from commit …» (-x)</label>
+    <label class="chk"><input type="checkbox" name="n"> Solo aplicar los cambios, sin hacer commit (--no-commit)</label>
+    <div class="actions"><button type="button" class="secondary" data-no>Cancelar</button><button class="primary">Hacer cherry-pick</button></div></form>`);
+  const close = openModal(dlg);
+  $('[data-no]', dlg).onclick = () => close();
+  dlg.elements.n.onchange = () => { dlg.elements.x.disabled = dlg.elements.n.checked; };
+  dlg.onsubmit = async e => {
+    e.preventDefault();
+    const noCommit = dlg.elements.n.checked, recordOrigin = dlg.elements.x.checked;
+    settings.cherryX = recordOrigin; persist();
+    close();
+    const ok = await run('cherryPick', { hashes: [hash], noCommit, recordOrigin },
+      noCommit ? `Cambios de ${short(hash)} aplicados (sin commit): revísalos en "Cambios"` : `Cherry-pick de ${short(hash)} en ${cur || 'HEAD'} hecho`);
+    if (ok && noCommit) selectCommit(WIP, true);
+  };
 }
 
 // ---------- Merge / rebase / pull request ----------

@@ -922,3 +922,14 @@ button.rv:disabled { opacity: .45; cursor: default; }
 .bt.drag-open .bt-pop { display: flex; }
 .bt.drag-open .more { background: var(--accent-2); color: #fff; }
 .bt-pop .pill.drop-ok, .bt .more.drop-ok { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* 1.0.15: cherry-pick */
+.cp-dlg { width: 520px; }
+.cp-dlg h3 { display: flex; align-items: center; gap: 8px; }
+.cp-what { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.cp-what b { font-family: Consolas, monospace; color: var(--accent); margin-right: 4px; }
+.cp-by { color: var(--text-2); font-size: 12px; margin-top: 3px; }
+.cp-txt { color: var(--text-2); line-height: 1.45; }
+.cp-warn { color: #e3a33b; font-size: 12px; }
+.cp-dlg label.chk { display: flex !important; align-items: center; gap: 8px; color: var(--text); font-size: 13px; margin: 6px 0; }
+.cp-dlg label.chk input { width: auto; margin: 0; }
