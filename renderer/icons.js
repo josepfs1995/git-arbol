@@ -24,6 +24,7 @@ const ICON_PATHS = {
   caretDown: '<path d="m6 9 6 6 6-6"/>',
   up: '<path d="m6 15 6-6 6 6"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
+  play: '<path d="M7 5v14l12-7z"/>',
   refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v5h-5"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',

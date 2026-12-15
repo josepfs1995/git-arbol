@@ -289,6 +289,7 @@ async function refresh(t = tab(), quiet = false) {
   loadPrs(t);
   loadJira(t);
   loadOpenspec(t);
+  loadActions(t);
   // Si hay un diff abierto del directorio de trabajo, se recarga para reflejar los cambios.
   if (t.diff && ['staged', 'unstaged', 'untracked'].includes(t.diff.mode)) {
     const still = [...(t.data?.status.staged || []), ...(t.data?.status.unstaged || [])].some(f => f.path === t.diff.file);
@@ -474,6 +475,10 @@ function renderSidebar() {
 
   // JIRA (tareas sin asignar / mías)
   box.appendChild(jiraSection());
+
+  // GITHUB ACTIONS (ejecuciones recientes y lanzar workflows)
+  const gha = actionsSection();
+  if (gha) box.appendChild(gha);
 
   // OPENSPEC (cambios abiertos del repositorio)
   const os = ospecSection();

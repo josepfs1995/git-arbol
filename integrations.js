@@ -793,6 +793,79 @@ async function jiraAttachment(profileId, id) {
   return url;
 }
 
+
+// ---------- GitHub Actions: workflows, ejecuciones y lanzarlos (workflow_dispatch) ----------
+function ghaCtx(profileId, remote) {
+  const { repo, provider, cfg } = resolve(profileId, remote);
+  if (!repo || !provider || !provider.startsWith('github')) return { unsupported: true, provider, host: repo?.host };
+  if (!cfg?.token) return { needs: provider, host: repo.host };
+  return { repo, provider, cfg, base: `${github.api(cfg)}/repos/${repo.path}/actions`, H: github.headers(cfg) };
+}
+const ghaRun = r => ({
+  id: r.id, workflowId: r.workflow_id, name: r.name, title: r.display_title || r.head_commit?.message?.split('\n')[0] || '',
+  number: r.run_number, attempt: r.run_attempt, branch: r.head_branch, sha: r.head_sha, event: r.event,
+  status: r.status, conclusion: r.conclusion, created: r.created_at, updated: r.updated_at, url: r.html_url,
+  actor: r.triggering_actor?.login || r.actor?.login || '',
+});
+async function ghActions(profileId, remote, { branch } = {}) {
+  const c = ghaCtx(profileId, remote);
+  if (!c.repo) return c;
+  try {
+    const q = `per_page=25${branch ? `&branch=${encodeURIComponent(branch)}` : ''}`;
+    const [wf, runs] = await Promise.all([
+      req(`${c.base}/workflows?per_page=100`, { headers: c.H }),
+      req(`${c.base}/runs?${q}`, { headers: c.H }),
+    ]);
+    return {
+      provider: c.provider, repoPath: c.repo.path, web: `https://${c.repo.host}/${c.repo.path}/actions`,
+      workflows: (wf.workflows || []).map(w => ({ id: w.id, name: w.name, path: w.path, state: w.state, url: w.html_url })),
+      runs: (runs.workflow_runs || []).map(ghaRun),
+    };
+  } catch (e) {
+    if ([401, 403, 404].includes(e.status)) return { noAccess: true, provider: c.provider, error: accessHint(c.provider, c.repo, c.cfg, e) + ' Para ver Actions, el token necesita permiso de lectura de Actions.' };
+    throw e;
+  }
+}
+async function ghActionsDo(profileId, remote, a = {}) {
+  const c = ghaCtx(profileId, remote);
+  if (c.unsupported) throw new Error('GitHub Actions solo está disponible para repositorios de GitHub.');
+  if (c.needs) throw new Error('Conecta GitHub en las integraciones del perfil para usar Actions.');
+  const id = v => { if (!/^\d+$/.test(String(v))) throw new Error('Identificador no válido.'); return String(v); };
+  const post = (url, body) => req(url, { method: 'POST', headers: c.H, body: body || {} });
+  try {
+    switch (a.op) {
+      case 'dispatch': {
+        if (!/^[\w./-]{1,250}$/.test(a.ref || '')) throw new Error('Rama no válida.');
+        const inputs = {};
+        for (const [k, v] of Object.entries(a.inputs || {})) if (/^[\w-]{1,100}$/.test(k)) inputs[k] = typeof v === 'boolean' ? String(v) : String(v ?? '');
+        await post(`${c.base}/workflows/${id(a.workflowId)}/dispatches`, { ref: a.ref, inputs });
+        return { ok: true };
+      }
+      case 'rerun': await post(`${c.base}/runs/${id(a.runId)}/rerun`); return { ok: true };
+      case 'rerunFailed': await post(`${c.base}/runs/${id(a.runId)}/rerun-failed-jobs`); return { ok: true };
+      case 'cancel': await post(`${c.base}/runs/${id(a.runId)}/cancel`); return { ok: true };
+      case 'run': {
+        const [r, j] = await Promise.all([
+          req(`${c.base}/runs/${id(a.runId)}`, { headers: c.H }),
+          req(`${c.base}/runs/${id(a.runId)}/jobs?per_page=100`, { headers: c.H }),
+        ]);
+        return {
+          run: ghaRun(r),
+          jobs: (j.jobs || []).map(x => ({
+            id: x.id, name: x.name, status: x.status, conclusion: x.conclusion, url: x.html_url, started: x.started_at, completed: x.completed_at,
+            steps: (x.steps || []).map(s => ({ name: s.name, status: s.status, conclusion: s.conclusion, number: s.number })),
+          })),
+        };
+      }
+      default: throw new Error('Operación desconocida.');
+    }
+  } catch (e) {
+    if (e.status === 403 || e.status === 404) throw new Error(`GitHub no permite esta acción con tu cuenta (${e.status}). Para ejecutar, reejecutar o cancelar workflows el token necesita permiso de escritura en Actions (o el scope "workflow").`);
+    if (e.status === 422) throw new Error(`GitHub rechazó la petición: ${e.message}`);
+    throw e;
+  }
+}
+
 function githubToken(profileId) {
   return withSecrets((load()[profileId] || {}).github)?.token || '';
 }
@@ -819,4 +892,4 @@ async function prRequestCopilot(profileId, remote, number) {
   try { await requestCopilotApi(cfg, repo, number); return { ok: true }; } catch (e) { return { fallback: { repoArg }, error: e.message }; }
 }
 
-module.exports = { _CREATE: CREATE, jiraAttachment, jiraSearch, jiraBoards, jiraAssignMe, _COMMENTS: COMMENTS, _jiraWikiToMd: jiraWikiToMd, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };
+module.exports = { ghActions, ghActionsDo, _CREATE: CREATE, jiraAttachment, jiraSearch, jiraBoards, jiraAssignMe, _COMMENTS: COMMENTS, _jiraWikiToMd: jiraWikiToMd, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };

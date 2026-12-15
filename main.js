@@ -402,6 +402,61 @@ async function writeTaskFiles(cwd, key, prompt, images) {
 }
 
 
+
+// Lee los workflows del repositorio para saber cuáles se pueden lanzar a mano (workflow_dispatch) y con qué inputs.
+function workflowDispatchMeta(text) {
+  const lines = String(text || '').replace(/\r/g, '').split('\n');
+  const onLine = lines.findIndex(l => /^(on|"on"|'on'|true):/.test(l));
+  if (onLine < 0 || !/workflow_dispatch/.test(lines.slice(onLine, onLine + 80).join('\n'))) {
+    return { dispatch: /^on:\s*\[?[^\n]*workflow_dispatch/m.test(text), inputs: [] };
+  }
+  const ind = l => l.match(/^ */)[0].length;
+  const unq = v => String(v ?? '').trim().replace(/^(['"])(.*)\1$/, '$2');
+  const wd = lines.findIndex((l, i) => i > onLine && /^\s+workflow_dispatch\s*:/.test(l));
+  if (wd < 0) return { dispatch: true, inputs: [] };
+  const base = ind(lines[wd]);
+  let i = wd + 1;
+  while (i < lines.length && (!lines[i].trim() || lines[i].trim().startsWith('#'))) i++;
+  if (i >= lines.length || ind(lines[i]) <= base || !/^\s+inputs\s*:/.test(lines[i])) return { dispatch: true, inputs: [] };
+  const inBase = ind(lines[i]);
+  const inputs = [];
+  let cur = null, listKey = null, keyInd = -1;
+  for (i++; i < lines.length; i++) {
+    const l = lines[i];
+    if (!l.trim() || l.trim().startsWith('#')) continue;
+    const d = ind(l);
+    if (d <= inBase) break;
+    const m = l.match(/^\s*([\w-]+)\s*:\s*(.*)$/);
+    if (keyInd < 0 || d === keyInd) {
+      if (m) { keyInd = d; cur = { name: m[1], description: '', required: false, default: '', type: 'string', options: [] }; inputs.push(cur); listKey = null; }
+      continue;
+    }
+    if (!cur) continue;
+    const li = l.match(/^\s*-\s*(.*)$/);
+    if (li && listKey === 'options') { cur.options.push(unq(li[1])); continue; }
+    if (m) {
+      const [, k, v] = m;
+      listKey = null;
+      if (k === 'options') {
+        listKey = 'options';
+        const inline = v.trim().match(/^\[(.*)\]$/);
+        if (inline) cur.options = inline[1].split(',').map(unq).filter(Boolean);
+      } else if (k === 'required') cur.required = /^true$/i.test(unq(v));
+      else if (['description', 'default', 'type'].includes(k)) cur[k] = unq(v);
+    }
+  }
+  return { dispatch: true, inputs: inputs.slice(0, 25) };
+}
+async function workflowsMeta(cwd, paths) {
+  const root = path.resolve((await git(cwd, ['rev-parse', '--show-toplevel'])).trim());
+  const out = {};
+  for (const p of (paths || []).slice(0, 100)) {
+    if (!/^\.github\/workflows\/[\w./-]+\.ya?ml$/.test(p)) continue;
+    try { out[p] = workflowDispatchMeta(fs.readFileSync(inRepo(root, p), 'utf8')); } catch { out[p] = null; }
+  }
+  return out;
+}
+
 // ---------- OpenSpec (spec-driven development): cambios abiertos, tareas y comandos del agente ----------
 async function openspecInfo(cwd) {
   const root = path.resolve((await git(cwd, ['rev-parse', '--show-toplevel'])).trim());
@@ -1416,6 +1471,7 @@ const actions = {
   aiCommitMessage: (cwd, { ai, rules }) => aiCommitMessage(cwd, ai, rules?.commit),
   aiRulesInfo: async (cwd, { rules }) => ({ commit: await repoAiRules(cwd, 'commit', rules?.commit), pr: await repoAiRules(cwd, 'pr', rules?.pr) }),
   openspecInfo: cwd => openspecInfo(cwd),
+  workflowsMeta: (cwd, { paths }) => workflowsMeta(cwd, paths),
   openspecChange: (cwd, { name }) => openspecChange(cwd, name),
   aiExplainCommit: (cwd, { ai, hash, jira }) => aiExplainCommit(cwd, ai, hash, jira),
   aiExplainBranch: (cwd, { ai, branch, base, jira }) => aiExplainBranch(cwd, ai, { branch, base, jira }),
@@ -1533,6 +1589,8 @@ ipcMain.handle('integ:connect', async (_e, pid, provider, form) => {
 ipcMain.handle('integ:disconnect', (_e, pid, provider) => integ.disconnect(pid, provider));
 ipcMain.handle('integ:deleteProfile', (_e, pid) => integ.deleteProfile(pid));
 ipcMain.handle('pr:list', async (_e, pid, dir) => integ.prList(pid, await prRemote(await repoRoot(dir))));
+ipcMain.handle('gha:list', async (_e, pid, dir, opts) => integ.ghActions(pid, await prRemote(await repoRoot(dir)), opts || {}));
+ipcMain.handle('gha:do', async (_e, pid, dir, args) => integ.ghActionsDo(pid, await prRemote(await repoRoot(dir)), args || {}));
 ipcMain.handle('pr:detail', async (_e, pid, dir, n) => integ.prDetail(pid, await prRemote(await repoRoot(dir)), n));
 ipcMain.handle('pr:comments', async (_e, pid, dir, n) => integ.prComments(pid, await prRemote(await repoRoot(dir)), n));
 // Datos del formulario de pull request (revisores, asignados, etiquetas) para el repo destino.
