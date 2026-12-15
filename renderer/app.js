@@ -806,6 +806,34 @@ function statusIcon(s) {
   return `<span class="fs ${s}" title="${label}">${icon(ic, 13)}</span>`;
 }
 
+function dirFiles(n) { return [...n.files, ...[...n.dirs.values()].flatMap(dirFiles)]; }
+function folderStage(dir, files, mode) {
+  const paths = files.map(f => f.path);
+  return mode === 'staged'
+    ? run('unstage', { paths }, `${dir}/ quitada de preparados (${paths.length} archivo(s))`)
+    : run('stage', { paths }, `${dir}/ preparada (${paths.length} archivo(s))`);
+}
+function folderMenu(e, dir, files, mode) {
+  const nNew = files.filter(f => f.untracked).length;
+  menu(e, [
+    { head: `${dir}/ · ${files.length} archivo(s)` },
+    [icon(mode === 'staged' ? 'minus' : 'plus', 14) + (mode === 'staged' ? 'Quitar la carpeta de preparados' : 'Preparar toda la carpeta'), () => folderStage(dir, files, mode)],
+    [icon('close', 14) + 'Descartar los cambios de la carpeta…', async () => {
+      const txt = `${files.length} archivo(s) en ${dir}/.\n\n`
+        + (mode === 'staged' ? 'Se perderán los cambios preparados y sin preparar de estos archivos (vuelven a como están en HEAD).' : 'Se perderán los cambios sin preparar de estos archivos. Lo preparado se mantiene.')
+        + (nNew ? `\n\n${nNew} archivo(s) nuevo(s) se enviarán a la papelera de reciclaje.` : '');
+      if (await confirmDialog(`¿Descartar los cambios de ${dir}/?`, txt, 'Descartar')) {
+        run('discardFiles', { files: files.map(f => ({ path: f.path, untracked: !!f.untracked })), staged: mode === 'staged' }, `Cambios de ${dir}/ descartados`);
+      }
+    }, 'danger'],
+    '-',
+    [icon('stash', 14) + 'Guardar la carpeta en stash', () => run('stashFile', { path: dir, message: `Stash de ${dir}/` }, `${dir}/ guardada en stash`)],
+    [icon('eye', 14) + `Ignorar la carpeta (${dir}/)`, () => run('ignore', { pattern: dir + '/' }, '')],
+    [icon('folder', 14) + 'Mostrar en la carpeta', () => window.api.action(tab().path, 'showInFolder', { path: files[0].path }).catch(() => {})],
+    [icon('file', 14) + 'Copiar ruta', () => { navigator.clipboard.writeText(dir + '/'); toast('Ruta copiada'); }],
+  ]);
+}
+
 function fileList(files, { mode, hash, act, base, head }) {
   const t = tab();
   const box = h('<div class="files"></div>');
@@ -846,9 +874,18 @@ function fileList(files, { mode, hash, act, base, head }) {
       while (child.files.length === 0 && child.dirs.size === 1) { const [[n2, c2]] = child.dirs; name += '/' + n2; child = c2; }
       const key = `${mode}:${prefix}${name}`;
       const open = !t.closedDirs.has(key);
-      const el = h(`<div class="f-row dir ${open ? 'open' : ''}" style="padding-left:${12 + depth * 14}px">
-        <span class="tw">${icon('chevron', 11)}</span><span class="fn">${esc(name)}</span></div>`);
+      const inDir = dirFiles(child);
+      const el = h(`<div class="f-row dir ${open ? 'open' : ''}" style="padding-left:${12 + depth * 14}px" title="${esc(prefix + name)} · ${inDir.length} archivo(s)">
+        <span class="tw">${icon('chevron', 11)}</span><span class="fn">${esc(name)} <span class="fdir">${inDir.length}</span></span></div>`);
       el.onclick = () => { if (open) t.closedDirs.add(key); else t.closedDirs.delete(key); renderDetail(); };
+      // Carpeta en los cambios sin confirmar: preparar / quitar / descartar todo lo que contiene.
+      if (act && ['unstaged', 'staged'].includes(mode) && !inDir.some(f => f.status === 'U')) {
+        const b = h(`<button class="f-act">${mode === 'staged' ? 'Quitar' : 'Preparar'}</button>`);
+        b.title = `${mode === 'staged' ? 'Quitar de preparados' : 'Preparar'} los ${inDir.length} archivo(s) de ${prefix + name}`;
+        b.onclick = e => { e.stopPropagation(); folderStage(prefix + name, inDir, mode); };
+        el.appendChild(b);
+        el.oncontextmenu = e => { e.preventDefault(); e.stopPropagation(); folderMenu(e, prefix + name, inDir, mode); };
+      }
       box.appendChild(el);
       if (open) walk(child, depth + 1, prefix + name + '/');
     }

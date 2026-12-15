@@ -362,6 +362,7 @@ async function attendIssue(i) {
     ${t.ospec?.enabled ? `<label class="check at-os"><input type="checkbox" name="os" ${settings.attendOpenspec === false ? '' : 'checked'}/> <span><b>Usar OpenSpec</b>: crear primero la propuesta (proposal, design, tasks) sin programar; después la implementas con «Implementar con IA» desde la sección OpenSpec.</span></label>` : ''}
     <label>Rama</label><div class="at-branch"></div>
     <label>Prompt <small>(puedes editarlo)</small></label><textarea name="prompt" spellcheck="false"></textarea>
+    <div class="note at-osnote hidden">Se envía solo esta línea; la tarea completa de Jira (descripción, comentarios e imágenes) se adjunta como archivo <b>${esc(i.key)}.md</b>.</div>
     <div class="at-imgs note"></div>
     <div class="actions"><span class="at-msg"></span><span class="grow"></span><button type="button" class="secondary" data-cancel>Cancelar</button><button type="submit" class="primary" disabled>${icon('sparkle', 14)} Atender</button></div></form>`);
   const close = openModal(dlg);
@@ -384,9 +385,12 @@ async function attendIssue(i) {
   const useOs = () => !!f.os?.checked;
   const setPrompt = () => {
     if (f.prompt.dataset.edited) return;
+    // OpenSpec: una sola línea "/opsx-propose <qué se necesita>"; la tarea completa va como archivo adjunto.
     f.prompt.value = useOs()
-      ? `${ospecLead('propose', f.agent?.value || settings.attendAgent, `Tarea de Jira ${i.key}: ${i.summary || ''}`)}${branchName() ? `\n\nRama actual: ${branchName()}.` : ''}\nUsa la tarea de Jira de abajo como requisito (y sus imágenes adjuntas si las hay). Crea solo los artefactos de planificación; no implementes todavía.\n\n---\n${jiraPlain(i)}`
+      ? ospecLead('propose', f.agent?.value || settings.attendAgent, `${String(i.summary || '').replace(/^\s*(\[[^\]]*\]\s*)+/, '').trim()} (tarea de Jira ${i.key})`)
       : attendPrompt(i, branchName());
+    const note = $('.at-osnote', dlg);
+    if (note) note.classList.toggle('hidden', !useOs());
   };
   if (f.os) f.os.onchange = () => { settings.attendOpenspec = f.os.checked; persist(); setPrompt(); };
   $$('input[name=br]', dlg).forEach(r => { r.onchange = () => { branchMode = r.value; setPrompt(); }; if (r.checked) branchMode = r.value; });
@@ -430,7 +434,8 @@ async function attendIssue(i) {
         else await window.api.action(t.path, 'checkout', { branch: r ? r.branch : existing });
       }
       msg.textContent = `Abriendo ${AGENTS[agent].name}…`;
-      const r = await window.api.action(t.path, 'attendIssue', { agent, key: i.key, prompt: f.prompt.value, images });
+      const ctx = useOs() ? `Tarea de Jira que hay que planificar con OpenSpec${branchName() ? ` (rama actual: ${branchName()})` : ''}. Úsala como requisito; crea solo los artefactos de planificación, sin implementar.\n\n${jiraPlain(i)}` : '';
+      const r = await window.api.action(t.path, 'attendIssue', { agent, key: i.key, prompt: f.prompt.value, context: ctx, images });
       close();
       toast(`${i.key} enviada a ${AGENTS[agent].name}\nTarea guardada en ${r.file}`, 'ok');
       refresh(t);

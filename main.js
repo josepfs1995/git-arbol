@@ -502,15 +502,24 @@ async function openspecChange(cwd, name) {
   return { name, path: path.relative(root, p).replace(/\\/g, '/'), proposal: rd('proposal.md'), design: rd('design.md'), tasks: rd('tasks.md'), specs };
 }
 
-async function attendIssue(cwd, { agent, key, prompt, images, dryRun }) {
+// prompt: lo que se envía al agente (un comando como "/opsx-propose …" va en una sola línea).
+// context: detalle de la tarea; se guarda en <clave>.md y se adjunta (VS Code) o se cita por ruta (agentes de terminal).
+async function attendIssue(cwd, { agent, key, prompt, context, images, dryRun }) {
   // key: clave de Jira (PEGA-123) o nombre de un cambio de OpenSpec (kebab-case).
   if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key || '') && !/^[a-z0-9][a-z0-9._-]{0,79}$/.test(key || '')) throw new Error('Identificador de tarea no válido.');
   if (!String(prompt || '').trim()) throw new Error('El prompt está vacío.');
   const agents = await aiAgents();
   const a = agents[agent];
   if (!a) throw new Error({ vscode: 'No se encontró VS Code (comando code).', copilot: 'No se encontró la CLI de GitHub Copilot.', claude: 'No se encontró Claude Code (comando claude).' }[agent] || 'Agente desconocido.');
-  const { file, imgs } = await writeTaskFiles(cwd, key, prompt, images);
+  let first = String(prompt).trim();
+  if (first.startsWith('/')) first = first.replace(/\s*\n\s*/g, ' ');
+  const { file, imgs } = await writeTaskFiles(cwd, key, context ? String(context) : String(prompt), images);
   const relFile = path.relative(cwd, file).replace(/\\/g, '/');
+  const vsInput = context ? `${first} (el detalle completo está en el archivo adjunto ${path.basename(file)}${imgs.length ? ', con sus imágenes' : ''})` : first;
+  // Comando de prompt del repo (/opsx-propose …): se adjunta también su archivo .prompt.md, por si el chat no reconoce la barra.
+  const cmd = first.match(/^\/([\w.-]+)/);
+  const promptFile = cmd ? path.join(cwd, '.github', 'prompts', `${cmd[1]}.prompt.md`) : '';
+  const attach = [...(promptFile && fs.existsSync(promptFile) ? [promptFile] : []), ...(context ? [file] : []), ...imgs];
 
   if (agent === 'vscode') {
     // 1) Abre (o enfoca) la carpeta del proyecto. 2) Abre un chat nuevo en modo agente en esa ventana con el prompt por stdin.
@@ -522,15 +531,20 @@ async function attendIssue(cwd, { agent, key, prompt, images, dryRun }) {
       p.on('exit', code => (code ? reject(new Error(err.trim() || `VS Code terminó con código ${code}`)) : resolve()));
       if (input) { p.stdin.end(input); }
     });
-    if (dryRun) return { agent, file: relFile, imgs, dry: [[cwd], ['chat', '-m', 'agent', '-r', '--maximize', ...imgs.flatMap(f => ['-a', f]), '-']] };
+    if (dryRun) return { agent, file: relFile, imgs, input: vsInput, dry: [[cwd], ['chat', '-m', 'agent', '-r', '--maximize', ...attach.flatMap(f => ['-a', f]), '-']] };
     await runCode([cwd]);
     await new Promise(r => setTimeout(r, 2500));
-    await runCode(['chat', '-m', 'agent', '-r', '--maximize', ...imgs.flatMap(f => ['-a', f]), '-'], prompt);
+    await runCode(['chat', '-m', 'agent', '-r', '--maximize', ...attach.flatMap(f => ['-a', f]), '-'], vsInput);
     return { agent, file: relFile };
   }
 
   // Agentes de terminal: una consola nueva en la carpeta del repo, con un .cmd que arranca la sesión interactiva.
-  const line = `Atiende la tarea de Jira ${key}. La descripcion completa esta en el archivo ${relFile}${imgs.length ? ' (las imagenes adjuntas estan en la misma carpeta)' : ''}: leelo primero, revisa el codigo relacionado, propon un plan breve y despues implementalo. No hagas commit ni push sin que te lo pida.`;
+  // Se envía el prompt tal cual si cabe en una línea; si es largo o de varias líneas, se cita el archivo que lo contiene.
+  const short = !first.includes('\n') && first.length < 1800;
+  const line = context && short ? `${first} (el detalle completo esta en el archivo ${relFile}${imgs.length ? '; las imagenes adjuntas estan en la misma carpeta' : ''})`
+    : short ? first
+    : /^[A-Z][A-Z0-9_]*-\d+$/.test(key) ? `Atiende la tarea de Jira ${key}. La descripcion completa esta en el archivo ${relFile}${imgs.length ? ' (las imagenes adjuntas estan en la misma carpeta)' : ''}: leelo primero, revisa el codigo relacionado, propon un plan breve y despues implementalo. No hagas commit ni push sin que te lo pida.`
+    : `Lee el archivo ${relFile} y sigue sus instrucciones.`;
   const safeLine = line.replace(/[%"^&|<>]/g, ' ');
   const exe = agent === 'copilot' ? `"${a.path}" copilot -- -i "${safeLine}"` : `"${a.path}" "${safeLine}"`;
   const launcher = path.join(path.dirname(file), `${key}-${agent}.cmd`);
@@ -1062,6 +1076,17 @@ const actions = {
     if (untracked) { await shell.trashItem(inRepo(cwd, file)); return `${file} enviado a la papelera`; }
     if (staged) return git(cwd, ['restore', '--source=HEAD', '--staged', '--worktree', '--', file]);
     return git(cwd, ['restore', '--worktree', '--', file]);
+  },
+  // Descarta los cambios de varios archivos (p. ej. una carpeta): los nuevos van a la papelera; los demás se restauran.
+  async discardFiles(cwd, { files, staged }) {
+    const list = (files || []).filter(f => f?.path);
+    const tracked = list.filter(f => !f.untracked).map(f => f.path);
+    for (let i = 0; i < tracked.length; i += 100) {
+      const chunk = tracked.slice(i, i + 100);
+      await git(cwd, staged ? ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...chunk] : ['restore', '--worktree', '--', ...chunk]);
+    }
+    for (const f of list.filter(x => x.untracked)) await shell.trashItem(inRepo(cwd, f.path));
+    return `${list.length} archivo(s) descartado(s)`;
   },
   async ignore(cwd, { pattern }) {
     const gi = path.join(cwd, '.gitignore');

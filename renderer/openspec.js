@@ -171,7 +171,7 @@ function ospecRun(kind, name = '') {
       : kind === 'sync' ? '<p class="muted">El agente pasará los specs delta del cambio a <code>openspec/specs/</code> sin archivar el cambio.</p>'
       : '<p class="muted">El agente fusionará los specs del cambio con <code>openspec/specs/</code> y lo moverá a <code>changes/archive/</code>.</p>',
     id: name || 'openspec-propuesta',
-    build: agent => ospecLead(kind, agent, arg) + (kind === 'propose' ? ' DESCRIBE AQUÍ EL CAMBIO' : kind === 'update' ? '\n\nQué cambiar: DESCRIBE AQUÍ QUÉ HAY QUE REVISAR' : ''),
+    build: agent => ospecLead(kind, agent, arg) + (kind === 'propose' ? ' DESCRIBE AQUÍ EL CAMBIO' : kind === 'update' ? ': DESCRIBE AQUÍ QUÉ HAY QUE REVISAR' : ''),
     select: kind === 'propose' ? 'DESCRIBE AQUÍ EL CAMBIO' : kind === 'update' ? 'DESCRIBE AQUÍ QUÉ HAY QUE REVISAR' : '',
     after: t => setTimeout(() => loadOpenspec(t, true), 20000),
   });
@@ -182,7 +182,7 @@ async function agentLaunchDlg({ title, info = '', id, build, select = '', after 
   if (!t?.data) return;
   const dlg = h(`<form class="dialog at-dlg"><h3>${icon('sparkle', 18)} ${esc(title)}</h3>${info}
     <label>Agente</label><div class="at-agents"><div class="side-empty">Buscando agentes instalados…</div></div>
-    <label>Prompt <small>(puedes editarlo)</small></label><textarea name="prompt" spellcheck="false" style="min-height:110px"></textarea>
+    <label>Prompt <small>(puedes editarlo; un comando /opsx-… se envía en una sola línea)</small></label><textarea name="prompt" spellcheck="false" style="min-height:70px"></textarea>
     <div class="actions"><span class="at-msg"></span><span class="grow"></span><button type="button" class="secondary" data-cancel>Cancelar</button><button type="submit" class="primary" disabled>${icon('sparkle', 14)} Abrir agente</button></div></form>`);
   const close = openModal(dlg);
   $('[data-cancel]', dlg).onclick = () => close();
