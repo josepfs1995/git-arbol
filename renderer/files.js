@@ -436,29 +436,79 @@ async function createTagDlg(hash, from) {
   if (v) run('createTag', { name: v.name, hash, message: v.message }, `Etiqueta ${v.name} creada (se sube con "git push --tags")`);
 }
 
-// Elimina una rama con la misma comprobación que el borrado de carpetas: si sus cambios están a salvo se borra;
-// si tiene commits que solo existen aquí, se explica y se pide confirmación para forzar.
-async function deleteOneBranch(name) {
-  const t = tab();
-  let cls;
-  try { cls = (await window.api.action(t.path, 'classifyBranches', { names: [name] }))[name]; } catch { cls = null; }
-  if (cls?.safe) {
-    if (!(await confirmDialog(`¿Eliminar ${name}?`, `Sus cambios están a salvo: ${cls.why}.\nSolo se borra la rama local.`, 'Eliminar'))) return;
-    return delBranchNow(name, false);
-  }
-  const why = cls ? `Tiene ${cls.why}.` : 'Puede tener commits sin fusionar.';
-  if (!(await confirmDialog(`¿Eliminar ${name}?`, `${why}\nSi la eliminas, esos commits se perderán (solo se podrán recuperar por un tiempo con git reflog).`, 'Eliminar igualmente'))) return;
-  return delBranchNow(name, true);
+// ---------- Eliminar una rama: solo la local, solo la del remoto o las dos ----------
+const MAIN_BRANCH = /^(main|master|develop|development|dev|trunk)$/i;
+
+// Entradas "Eliminar…" del menú de una rama. La del remoto es siempre la que se llama igual, no el upstream
+// (una rama creada desde develop puede seguir a origin/develop).
+function deleteBranchItems(r) {
+  const d = tab().data, items = [], name = r.branch;
+  const sameName = d.branches.remote.filter(x => x.branch === name);
+  const rem = r.kind === 'R' ? r.remote : sameName.find(x => x.name === r.local?.upstream) || sameName.find(x => x.remote === 'origin') || sameName[0];
+  const remote = rem && !MAIN_BRANCH.test(name) ? rem.remote : '';
+  if (r.kind === 'L') items.push([icon('close', 14) + 'Eliminar rama local…', () => deleteBranchDlg(name, { local: true }), 'danger']);
+  else if (remote) items.push([icon('cloudOff', 14) + `Eliminar rama de ${esc(remote)}…`, () => deleteBranchDlg(name, { remote }), 'danger']);
+  if (remote && r.local) items.push([icon('cloudOff', 14) + `Eliminar rama local y de ${esc(remote)}…`, () => deleteBranchDlg(name, { local: true, remote }), 'danger']);
+  return items;
 }
 
-async function delBranchNow(name, force) {
-  const t = tab();
-  try {
-    const r = await window.api.action(t.path, 'deleteBranches', { names: [name], force });
-    if (r.deleted.length) toast(`${name} eliminada`, 'ok');
-    else toast(`No se eliminó ${name}: ${r.failed[0]?.error || 'error desconocido'}`, 'err');
-  } catch (e) { toast(cleanErr(e), 'err'); }
-  refresh(t, true);
+async function deleteBranchDlg(name, { local = false, remote = '' }) {
+  const t = tab(), d = t.data;
+  const where = local && remote ? `local y de ${remote}` : local ? 'local' : `de ${remote}`;
+  const dlg = h(`<form class="dialog bd-dlg"><h3>${icon(remote ? 'cloudOff' : 'close', 18)} Eliminar rama ${esc(where)}</h3>
+    <div class="mono bd-name">${esc(name)}</div><div class="bd-body"><div class="note">Comprobando si se perdería algún commit…</div></div>
+    <div class="actions"><span class="at-msg"></span><span class="grow"></span><button type="button" class="secondary" data-cancel>Cancelar</button><button type="submit" class="primary danger-btn" disabled>Eliminar</button></div></form>`);
+  const close = openModal(dlg);
+  const ok = $('button[type=submit]', dlg), body = $('.bd-body', dlg);
+  dlg.onsubmit = e => e.preventDefault();
+  $('[data-cancel]', dlg).onclick = () => close();
+  let i;
+  try { i = await window.api.action(t.path, 'deleteBranchInfo', { name, local, remote }); } catch (e) {
+    body.innerHTML = `<div class="note bd-warn">${esc(cleanErr(e))}</div>`; return;
+  }
+  if (!dlg.isConnected) return;
+  if (i.worktree) { body.innerHTML = `<div class="note bd-warn">La rama está abierta en otro worktree (${esc(i.worktree)}). Elimina primero ese worktree o cambia su rama.</div>`; return; }
+
+  const html = [];
+  // Si es la rama actual hay que cambiar a otra antes de borrarla.
+  if (local && i.current) {
+    const used = new Set((d.worktrees || []).map(w => w.branch).filter(Boolean));
+    const locals = d.branches.local.filter(b => !b.current && !used.has(b.name)).map(b => b.name);
+    const mains = d.branches.remote.map(r => r.branch).filter(b => MAIN_BRANCH.test(b) && b !== name && !used.has(b));
+    const opts = [...new Set([...locals, ...mains])].sort();
+    if (!opts.length) { body.innerHTML = '<div class="note bd-warn">Estás en esta rama y no hay otra a la que cambiar. Crea otra rama antes de eliminarla.</div>'; return; }
+    const def = ['develop', 'main', 'master', 'dev'].find(x => opts.includes(x)) || opts[0];
+    html.push(`<label>Estás en esta rama. Cambiar antes a</label><select name="to">${opts.map(o => `<option ${o === def ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`);
+    if (i.changes) html.push(`<div class="note">Tus ${i.changes} cambio(s) sin confirmar se guardarán en un stash.</div>`);
+  }
+  if (i.remoteGone) html.push(`<div class="note">Ya no existe en ${esc(remote)}${local ? ': solo se eliminará la local' : ''}.</div>`);
+  const pr = remote && i.remoteSha ? prsByBranch().get(name) : null;
+  if (pr) html.push(`<div class="note bd-warn">Tiene un pull request abierto (#${esc(pr.number)} → ${esc(pr.target)}): al borrar la rama del servidor, se cerrará.</div>`);
+  const n = i.lost.length;
+  if (n) {
+    html.push(`<div class="note bd-warn"><b>Se perderá${n === 1 ? ' 1 commit que no está' : `n ${n} commits que no están`} en ninguna otra rama:</b></div>
+      <div class="pr-list">${i.lost.slice(0, 30).map(c => `<div class="pr-row"><code>${esc(short(c.hash))}</code><span class="pr-s" title="${esc(c.subject)}">${esc(c.subject)}</span><span class="pr-a">${esc(c.author)} · ${esc(relDate(c.date))}</span></div>`).join('')}${n > 30 ? `<div class="pr-row">… y ${n - 30} más</div>` : ''}</div>`);
+  } else html.push(`<div class="note bd-ok">✓ No se pierde ningún cambio: ${esc(i.why || 'sus commits están en otras ramas o etiquetas')}.</div>`);
+  if (local && !remote) html.push('<div class="note">Solo se elimina de tu equipo; si está en el origen, allí se mantiene.</div>');
+  const needs = !!(n || i.remoteSha);
+  if (needs) html.push(`<label class="check"><input type="checkbox" name="sure"/> <span>Entiendo que ${[i.remoteSha ? `se borrará de ${esc(remote)} para todo el equipo` : '', n ? (n === 1 ? 'se perderá ese commit' : 'se perderán esos commits') : ''].filter(Boolean).join(' y ')}</span></label>`);
+  body.innerHTML = html.join('');
+  const E = dlg.elements;
+  ok.textContent = local && i.remoteSha ? `Eliminar local y de ${remote}` : 'Eliminar';
+  ok.disabled = needs;
+  if (needs) E.sure.onchange = () => { ok.disabled = !E.sure.checked; };
+
+  dlg.onsubmit = async e => {
+    e.preventDefault();
+    if (ok.disabled) return;
+    ok.disabled = true; $('.at-msg', dlg).textContent = 'Eliminando…';
+    try {
+      const note = await window.api.action(t.path, 'deleteBranchFull', { name, local, remote, localSha: i.localSha, remoteSha: i.remoteSha, switchTo: E.to?.value });
+      close();
+      toast(`${name} eliminada${local && i.remoteSha ? ` en local y de ${remote}` : local ? ' en local' : ` de ${remote}`}${note ? '\n' + note : ''}${n ? i.recover.map((x, k) => `\nPara recuperarla: git branch ${name}${k ? '-' + (k + 1) : ''} ${short(x)}`).join('') : ''}`, 'ok');
+    } catch (err) { close(); toast(cleanErr(err), 'err'); }
+    refresh(t, true);
+  };
 }
 
 // ---------- Inicializar una carpeta como repositorio git ----------

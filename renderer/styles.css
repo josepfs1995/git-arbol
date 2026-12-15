@@ -1004,3 +1004,13 @@ button.rv:disabled { opacity: .45; cursor: default; }
 .pr-list .pr-row { display: flex; gap: 10px; padding: 4px 10px; font-size: 12.5px; }
 .pr-list .pr-s { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pr-list .pr-a, .pr-list code { color: var(--text-2); white-space: nowrap; font-size: 11.5px; }
+
+/* 1.0.24: eliminar rama (local, remoto o ambas) */
+.bd-dlg { width: 560px; }
+.bd-dlg h3 { display: flex; align-items: center; gap: 8px; }
+.bd-name { padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); margin-bottom: 10px; word-break: break-all; }
+.bd-dlg select { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 5px; border: 1px solid var(--line-2); background: var(--bg); color: var(--text); font: inherit; }
+.bd-dlg .note { margin: 8px 0; white-space: pre-wrap; }
+.bd-warn { color: #e3a33b !important; }
+.bd-ok { color: #6fd08c !important; }
+.bd-dlg label.check { display: flex !important; align-items: center; gap: 8px; margin-top: 12px; color: var(--text); }

@@ -908,6 +908,28 @@ async function ollamaModels(cfg) {
 }
 
 // ---------- Ramas, merge y pull requests ----------
+// ¿Los cambios de ref ya están en alguno de los destinos con otros commits (rebase, cherry-pick o squash)?
+async function mergedByPatch(cwd, ref, targets) {
+  for (const tg of targets) {
+    const base = (await git(cwd, ['merge-base', ref, tg]).catch(() => '')).trim();
+    if (!base) continue;
+    const cherry = await git(cwd, ['cherry', tg, ref, base]).catch(() => null);
+    if (cherry != null && !/^\+/m.test(cherry)) return `sus cambios ya están en ${tg} (rebase/cherry-pick)`;
+    // Squash: un commit con el árbol de la rama sobre el punto común; si su parche ya está en el destino, se fusionó así.
+    const tree = (await git(cwd, ['rev-parse', `${ref}^{tree}`])).trim();
+    const squash = (await git(cwd, ['commit-tree', tree, '-p', base, '-m', 'squash-check']).catch(() => '')).trim();
+    if (squash && /^-/m.test(await git(cwd, ['cherry', tg, squash, base]).catch(() => ''))) return `fusionada con squash en ${tg}`;
+  }
+  return '';
+}
+// Ramas principales: Git Árbol nunca las borra del remoto.
+const MAIN_BRANCH = /^(main|master|develop|development|dev|trunk)$/i;
+async function assertRemoteDeletable(cwd, remote, name) {
+  const head = (await git(cwd, ['symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`]).catch(() => '')).trim();
+  if (MAIN_BRANCH.test(name) || head === `${remote}/${name}`) throw new Error(`${name} es una rama principal: Git Árbol no la borra de ${remote}.`);
+}
+const refSha = async (cwd, ref) => (await git(cwd, ['rev-parse', '--verify', '--quiet', ref]).catch(() => '')).trim();
+
 // Remoto al que sube el push de una rama y su referencia recién actualizada. named: "Push" desde el menú de la rama (usa el remoto por defecto).
 async function pushTarget(cwd, branch, named) {
   const up = named ? '' : (await git(cwd, ['for-each-ref', '--format=%(upstream:remotename)', `refs/heads/${branch}`])).trim();
@@ -1357,16 +1379,8 @@ const actions = {
         if (remotes.length) status = { safe: true, why: `sus commits están en ${remotes[0]}` };
       }
       if (!status) {
-        for (const tg of targets.filter(x => x !== 'HEAD')) {
-          const base = (await git(cwd, ['merge-base', ref, tg]).catch(() => '')).trim();
-          if (!base) continue;
-          const cherry = await git(cwd, ['cherry', tg, ref, base]).catch(() => null);
-          if (cherry != null && !/^\+/m.test(cherry)) { status = { safe: true, why: `sus cambios ya están en ${tg} (rebase/cherry-pick)` }; break; }
-          // Squash: un commit con el árbol de la rama sobre el punto común; si su parche ya está en el destino, se fusionó así.
-          const tree = (await git(cwd, ['rev-parse', `${ref}^{tree}`])).trim();
-          const squash = (await git(cwd, ['commit-tree', tree, '-p', base, '-m', 'squash-check']).catch(() => '')).trim();
-          if (squash && /^-/m.test(await git(cwd, ['cherry', tg, squash, base]).catch(() => ''))) { status = { safe: true, why: `fusionada con squash en ${tg}` }; break; }
-        }
+        const why = await mergedByPatch(cwd, ref, targets.filter(x => x !== 'HEAD'));
+        if (why) status = { safe: true, why };
       }
       if (!status) {
         const n = (await git(cwd, ['rev-list', '--count', ref, '--not', ...targets, '--remotes']).catch(() => '?')).trim();
@@ -1393,6 +1407,71 @@ const actions = {
       } else failed.push({ name, error: `tiene ${cls[name]?.why || 'commits sin fusionar'}`, unmerged: true });
     }
     return { deleted, failed };
+  },
+  // Qué pasaría al eliminar una rama (local, del remoto o ambas). No borra nada; si se va a borrar del remoto, primero la actualiza.
+  // lost: commits que dejarían de estar en cualquier otra rama o etiqueta.
+  async deleteBranchInfo(cwd, { name, local, remote }) {
+    const L = `refs/heads/${name}`, R = remote ? `refs/remotes/${remote}/${name}` : '';
+    let remoteGone = false;
+    if (remote) {
+      await assertRemoteDeletable(cwd, remote, name);
+      try { await git(cwd, ['fetch', remote, `+refs/heads/${name}:${R}`]); } catch (e) {
+        if (!/couldn't find remote ref/i.test(e.message)) throw e;
+        remoteGone = true;
+      }
+    }
+    const localSha = local ? await refSha(cwd, L) : '';
+    const remoteSha = remote && !remoteGone ? await refSha(cwd, R) : '';
+    const current = (await currentBranch(cwd)) === name;
+    const worktree = local && !current ? (await git(cwd, ['for-each-ref', '--format=%(worktreepath)', L])).trim() : '';
+    const tips = [localSha, remoteSha].filter(Boolean);
+    let lost = [], why = '';
+    if (tips.length) {
+      const out = await git(cwd, ['log', '-z', '--format=%H%x1f%an%x1f%at%x1f%s', ...tips, '--not',
+        ...(local ? [`--exclude=${name}`] : []), '--branches', ...(remote ? [`--exclude=${remote}/${name}`] : []), '--remotes', '--tags']);
+      lost = out.split('\0').filter(Boolean).map(l => { const [hash, author, at, subject] = l.split('\x1f'); return { hash, author, date: at * 1000, subject }; });
+      if (lost.length) {
+        const targets = (await git(cwd, ['for-each-ref', '--format=%(refname:short)', 'refs/remotes'])).split('\n')
+          .filter(r => MAIN_BRANCH.test(r.slice(r.indexOf('/') + 1)));
+        const whys = [];
+        for (const t of new Set(tips)) whys.push(await mergedByPatch(cwd, t, targets));
+        if (whys.every(Boolean)) { why = whys[0]; lost = []; }
+      }
+    }
+    // Puntas desde las que se podría recuperar todo (la local y la del remoto pueden ser distintas).
+    const recover = tips.length ? (await git(cwd, ['merge-base', '--independent', ...tips])).split('\n').filter(Boolean) : [];
+    return { recover, localSha, remoteSha, remoteGone, current, worktree, lost, why, changes: current ? (await readStatus(cwd)).total : 0 };
+  },
+  // Elimina la rama comprobada con deleteBranchInfo. Primero la del remoto: si falla, la local se conserva.
+  async deleteBranchFull(cwd, { name, local, remote, localSha, remoteSha, switchTo }) {
+    const notes = [];
+    if (remote) await assertRemoteDeletable(cwd, remote, name);
+    if (local) {
+      if ((await refSha(cwd, `refs/heads/${name}`)) !== localSha) throw new Error(`${name} ha cambiado desde que abriste el diálogo. No se ha eliminado nada: vuelve a intentarlo.`);
+      if ((await currentBranch(cwd)) === name) {
+        if (!switchTo || switchTo === name) throw new Error('Elige a qué rama cambiar antes de eliminar la actual.');
+        const m = await switchWithStash(cwd, ['switch', switchTo], switchTo);
+        if (m) notes.push(m);
+      }
+    }
+    const tail = local ? ' La rama local se conserva.' : '';
+    if (remote && remoteSha) {
+      try {
+        // Solo se borra si sigue en el commit que se comprobó: si alguien subió algo mientras tanto, git lo rechaza.
+        await git(cwd, ['push', `--force-with-lease=refs/heads/${name}:${remoteSha}`, remote, `:refs/heads/${name}`]);
+      } catch (e) {
+        if (/stale info/i.test(e.message)) throw new Error(`Alguien ha subido commits a ${remote}/${name} o la ha borrado mientras tanto. No se ha eliminado de ${remote}.${tail} Vuelve a intentarlo.`);
+        throw new Error(`No se pudo eliminar ${name} de ${remote}.${tail}\n${e.message}`);
+      }
+    } else if (remote) {
+      await git(cwd, ['update-ref', '-d', `refs/remotes/${remote}/${name}`]).catch(() => {});
+    }
+    if (local) {
+      try { await git(cwd, ['branch', '-D', '--', name]); } catch (e) {
+        throw new Error(`${remote ? `${name} se eliminó de ${remote}, pero la rama local no` : `No se pudo eliminar ${name}`}: ${e.message}`);
+      }
+    }
+    return notes.join('\n');
   },
   // Borra ramas del remoto (git push <remoto> --delete …).
   async deleteRemoteBranches(cwd, { remote, branches }) {

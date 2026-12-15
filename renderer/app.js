@@ -1319,7 +1319,10 @@ function branchMenu(e, ref) {
   if (r.kind === 'L') {
     items.push('-');
     items.push([icon('pencil', 14) + `Renombrar ${r.name}…`, () => renameBranchDlg(r.name)]);
-    if (!isCur) items.push([icon('close', 14) + `Eliminar ${r.name}`, () => deleteOneBranch(r.name), 'danger']);
+    items.push(...deleteBranchItems(r));
+  } else {
+    const del = deleteBranchItems(r);
+    if (del.length) items.push('-', ...del);
   }
   menu(e, items);
 }
