@@ -372,8 +372,55 @@ async function writeTaskFiles(cwd, key, prompt, images) {
   return { file, imgs };
 }
 
+
+// ---------- OpenSpec (spec-driven development): cambios abiertos, tareas y comandos del agente ----------
+async function openspecInfo(cwd) {
+  const root = path.resolve((await git(cwd, ['rev-parse', '--show-toplevel'])).trim());
+  const dir = path.join(root, 'openspec');
+  if (!fs.existsSync(path.join(dir, 'config.yaml')) && !fs.existsSync(path.join(dir, 'config.yml')) && !fs.existsSync(path.join(dir, 'project.md')) && !fs.existsSync(path.join(dir, 'changes'))) return { enabled: false };
+  const dirs = p => { try { return fs.readdirSync(p, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name); } catch { return []; } };
+  const changes = [];
+  for (const name of dirs(path.join(dir, 'changes')).filter(n => n !== 'archive')) {
+    const p = path.join(dir, 'changes', name);
+    const rd = f => { try { return fs.readFileSync(path.join(p, f), 'utf8'); } catch { return ''; } };
+    const tasks = rd('tasks.md'), prop = rd('proposal.md'), meta = rd('.openspec.yaml');
+    const done = (tasks.match(/^\s*[-*] \[[xX]\]/gm) || []).length, total = done + (tasks.match(/^\s*[-*] \[ \]/gm) || []).length;
+    const why = ((prop.match(/^##\s*(?:Motivo|Why|Por qu[eé]|Contexto)\s*\n+([\s\S]*?)(?=\n##|$)/im) || [])[1] || prop.replace(/^#.*$/gm, '')).trim().split(/\n\s*\n/)[0].replace(/\s+/g, ' ');
+    let created = (meta.match(/created:\s*([0-9-]+)/) || [])[1];
+    if (!created) { try { created = fs.statSync(p).mtime.toISOString().slice(0, 10); } catch { created = ''; } }
+    changes.push({ name, done, total, why: cut(why, 400), created, specs: dirs(path.join(p, 'specs')) });
+  }
+  changes.sort((a, b) => String(b.created).localeCompare(String(a.created)) || a.name.localeCompare(b.name));
+  // Comandos del agente: prompt files de VS Code (.github/prompts/opsx-*.prompt.md) o comandos de Claude (.claude/commands/opsx/*.md).
+  const commands = {};
+  try {
+    for (const f of fs.readdirSync(path.join(root, '.github', 'prompts'))) {
+      const m = f.match(/^((?:opsx|openspec)[-_](propose|proposal|apply|archive|explore))\.prompt\.md$/i);
+      if (m) commands[m[2].toLowerCase() === 'proposal' ? 'propose' : m[2].toLowerCase()] = { vscode: '/' + m[1], file: `.github/prompts/${f}` };
+    }
+  } catch { /* sin prompts */ }
+  for (const k of ['propose', 'apply', 'archive', 'explore']) {
+    const f = path.join(root, '.claude', 'commands', 'opsx', `${k}.md`);
+    if (fs.existsSync(f)) (commands[k] ||= {}).claude = `/opsx:${k}`;
+  }
+  const archived = dirs(path.join(dir, 'changes', 'archive')).length;
+  return { enabled: true, changes, specs: dirs(path.join(dir, 'specs')).length, archived, commands };
+}
+async function openspecChange(cwd, name) {
+  if (!/^[a-z0-9][a-z0-9._-]{0,99}$/i.test(name || '')) throw new Error('Nombre de cambio no válido.');
+  const root = path.resolve((await git(cwd, ['rev-parse', '--show-toplevel'])).trim());
+  const p = path.join(root, 'openspec', 'changes', name);
+  if (!fs.existsSync(p)) throw new Error(`No existe el cambio ${name}.`);
+  const rd = f => { try { return fs.readFileSync(path.join(p, f), 'utf8'); } catch { return ''; } };
+  const specs = [];
+  const walk = (d, rel) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.isDirectory()) walk(path.join(d, e.name), rel + e.name + '/'); else if (/\.md$/.test(e.name) && specs.length < 20) specs.push({ path: rel + e.name, text: cut(fs.readFileSync(path.join(d, e.name), 'utf8'), 20000) }); } };
+  try { walk(path.join(p, 'specs'), ''); } catch { /* sin specs */ }
+  return { name, path: path.relative(root, p).replace(/\\/g, '/'), proposal: rd('proposal.md'), design: rd('design.md'), tasks: rd('tasks.md'), specs };
+}
+
 async function attendIssue(cwd, { agent, key, prompt, images, dryRun }) {
-  if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key || '')) throw new Error('Clave de Jira no válida.');
+  // key: clave de Jira (PEGA-123) o nombre de un cambio de OpenSpec (kebab-case).
+  if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key || '') && !/^[a-z0-9][a-z0-9._-]{0,79}$/.test(key || '')) throw new Error('Identificador de tarea no válido.');
   if (!String(prompt || '').trim()) throw new Error('El prompt está vacío.');
   const agents = await aiAgents();
   const a = agents[agent];
@@ -562,7 +609,90 @@ Responde SOLO con JSON válido con las claves "title" y "description":
   (por ejemplo Conventional Commits "tipo(ámbito): resumen" si el repositorio los usa).
 - "description": entre 1 y 5 viñetas que empiecen por "- ", explicando qué cambia, sin repetir el título.`;
 
-async function aiCommitMessage(cwd, cfg) {
+
+// ---------- Reglas del repositorio para la IA (commits y pull requests) ----------
+// Se leen las mismas fuentes que usa VS Code / Copilot, para que Git Árbol genere lo mismo que el equipo:
+// .vscode/settings.json (github.copilot.chat.*Generation.instructions), archivos de instrucciones de .github,
+// el hook commit-msg de Husky.Net / commitlint y, opcionalmente, reglas propias guardadas en Git Árbol.
+function readJsonc(file) {
+  try {
+    const t = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+    return JSON.parse(t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:"'\\])\/\/.*$/gm, '$1').replace(/,(\s*[}\]])/g, '$1'));
+  } catch { return null; }
+}
+const RULE_FILES = {
+  commit: ['.github/copilot-commit-message.md', '.github/commit-message-instructions.md', '.github/git-commit-instructions.md', '.github/instructions/commit-message.instructions.md'],
+  pr: ['.github/copilot-pull-request.md', '.github/pull-request-instructions.md', '.github/instructions/pull-request.instructions.md'],
+};
+const VS_RULE_KEY = {
+  commit: 'github.copilot.chat.commitMessageGeneration.instructions',
+  pr: 'github.copilot.chat.pullRequestDescriptionGeneration.instructions',
+};
+function commitHookRegex(root) {
+  const tr = readJsonc(path.join(root, '.husky', 'task-runner.json'));
+  for (const t of tr?.tasks || []) {
+    if (!/commit/i.test(t.name || '')) continue;
+    for (const a of [...(t.args || []), t.command || '']) {
+      const m = String(a).match(/grep\s+-[a-zA-Z]*E[a-zA-Z]*\s+'([^']+)'/) || String(a).match(/grep\s+-[a-zA-Z]*E[a-zA-Z]*\s+"([^"]+)"/);
+      if (m) { try { new RegExp(m[1]); return m[1]; } catch { /* regex no válida en JS */ } }
+    }
+  }
+  try {
+    const hook = fs.readFileSync(path.join(root, '.husky', 'commit-msg'), 'utf8');
+    const m = hook.match(/grep\s+-[a-zA-Z]*E[a-zA-Z]*\s+'([^']+)'/);
+    if (m) { new RegExp(m[1]); return m[1]; }
+  } catch { /* sin hook */ }
+  return null;
+}
+async function repoAiRules(cwd, kind, extra) {
+  const root = path.resolve((await git(cwd, ['rev-parse', '--show-toplevel'])).trim());
+  const rules = [], seen = new Set();
+  const addFile = (rel, why) => {
+    const f = path.resolve(root, String(rel));
+    if (!(f + path.sep).startsWith(root + path.sep) && f !== root) return;
+    if (seen.has(f) || !fs.existsSync(f) || !fs.statSync(f).isFile()) return;
+    seen.add(f);
+    try { rules.push({ source: path.relative(root, f).replace(/\\/g, '/'), why, text: cut(fs.readFileSync(f, 'utf8').trim(), 6000) }); } catch { /* ilegible */ }
+  };
+  const vs = readJsonc(path.join(root, '.vscode', 'settings.json'));
+  for (const it of [].concat(vs?.[VS_RULE_KEY[kind]] || [])) {
+    if (it?.file) addFile(it.file, 'VS Code');
+    else if (it?.text) rules.push({ source: '.vscode/settings.json', why: 'VS Code', text: String(it.text) });
+  }
+  if (!rules.length) for (const f of RULE_FILES[kind]) addFile(f, 'repositorio');
+  if (extra?.file) addFile(extra.file, 'Git Árbol');
+  if (extra?.text?.trim()) rules.push({ source: 'Reglas de Git Árbol', why: 'Git Árbol', text: cut(extra.text.trim(), 4000) });
+  const regex = commitHookRegex(root);
+  const commitlint = fs.readdirSync(root).some(n => /^(\.commitlintrc|commitlint\.config)/.test(n));
+  return { rules, regex, commitlint };
+}
+function rulesPrompt(r, what) {
+  const parts = [];
+  if (r.rules.length) parts.push(`REGLAS DEL REPOSITORIO para ${what} (obligatorias; tienen prioridad sobre el estilo de los commits recientes):\n`
+    + r.rules.map(x => `--- ${x.source} ---\n${x.text}`).join('\n\n'));
+  if (r.regex) parts.push(`El título DEBE cumplir esta expresión regular, que valida el hook commit-msg del repositorio: ${r.regex}`);
+  if (r.commitlint) parts.push('El repositorio valida los mensajes con commitlint (Conventional Commits: "tipo(ámbito): descripción").');
+  return parts.length ? '\n\n' + parts.join('\n\n') : '';
+}
+// Pide el JSON y, si el título no cumple la regex del hook, reintenta una vez explicando el fallo.
+async function aiTitled(cfg, system, user, regex) {
+  let r = parseJsonReply(await aiChat(cfg, system, user, true));
+  const re = regex ? new RegExp(regex) : null;
+  if (re && r.title && !re.test(r.title)) {
+    const again = parseJsonReply(await aiChat(cfg, system, `${user}\n\nATENCIÓN: tu respuesta anterior tenía el título "${r.title}", que NO cumple la expresión regular ${regex}. Corrige el título para que la cumpla.`, true));
+    if (again?.title) r = again;
+  }
+  if (re && r.title && !re.test(r.title)) r.ruleWarning = `El título no cumple la regla del repositorio (${regex}): revísalo antes del commit.`;
+  return r;
+}
+async function branchContext(cwd) {
+  const b = (await git(cwd, ['branch', '--show-current']).catch(() => '')).trim();
+  if (!b) return '';
+  const key = (await git(cwd, ['config', '--get', `branch.${b}.jiraIssue`]).catch(() => '')).trim() || jiraKeyIn(b) || '';
+  return `Rama actual: ${b}${key ? ` (tarea de Jira: ${key})` : ''}\n\n`;
+}
+
+async function aiCommitMessage(cwd, cfg, extraRules) {
   const st = await readStatus(cwd);
   let diff, files, scope;
   if (st.staged.length) {
@@ -586,8 +716,10 @@ async function aiCommitMessage(cwd, cfg) {
     scope = `todos los cambios (${files} archivo(s); no había nada preparado)`;
   }
   if (!diff.trim()) throw new Error('No hay cambios para describir.');
-  const user = `Commits recientes del repositorio (solo para imitar el estilo del título):\n${await recentSubjects(cwd)}\n\nCambios de este commit:\n${cut(readableDiff(diff), 14000)}`;
-  return { ...parseJsonReply(await aiChat(cfg, COMMIT_SYSTEM, user, true)), scope };
+  const rules = await repoAiRules(cwd, 'commit', extraRules);
+  const user = `${await branchContext(cwd)}Commits recientes del repositorio (solo para imitar el estilo del título):\n${await recentSubjects(cwd)}\n\nCambios de este commit:\n${cut(readableDiff(diff), 14000)}`;
+  const r = await aiTitled(cfg, COMMIT_SYSTEM + rulesPrompt(rules, 'los mensajes de commit'), user, rules.regex);
+  return { ...r, scope, rulesFrom: rules.rules.map(x => x.source).concat(rules.regex ? ['hook commit-msg'] : []) };
 }
 
 // Texto de las tareas de Jira relacionadas, para dar contexto a la IA.
@@ -623,7 +755,7 @@ async function aiExplainBranch(cwd, cfg, { branch, base, jira }) {
   return { text, commits: n };
 }
 
-async function aiPullRequest(cwd, cfg, { source, target, template }) {
+async function aiPullRequest(cwd, cfg, { source, target, template, extraRules }) {
   const base = await resolveRef(cwd, target);
   const log = await git(cwd, ['log', '--format=- %s', `${base}..${source}`]);
   const stat = await git(cwd, ['diff', '--stat', `${base}...${source}`]);
@@ -635,8 +767,15 @@ Responde SOLO con JSON válido con las claves "title" y "description".
   rellena cada apartado con la información de los cambios (marca [x] solo lo que se cumpla) y quita comentarios HTML de la plantilla.` : 'markdown con una sección "## Resumen" (2-3 frases) y otra "## Cambios" con viñetas "- ".'}
 Si en las ramas o commits aparece una clave de Jira (por ejemplo ABC-123), menciónala.
 No inventes cambios que no aparezcan en los datos.`;
-  const user = `Rama origen: ${source}\nRama destino: ${target}\n\nCommits:\n${log}\n\nArchivos:\n${stat}\n\nCambios (AÑADE = código nuevo, ELIMINA = código que se quita, ANTES → DESPUÉS):\n${cut(readableDiff(diff), 14000)}${template ? `\n\nPLANTILLA del repositorio para la descripción:\n${cut(template, 4000)}` : ''}`;
-  return parseJsonReply(await aiChat(cfg, system, user, true));
+  // Reglas del PR; si el repositorio no tiene, el título sigue las reglas de commit (al hacer squash se convierte en el commit).
+  let rules = await repoAiRules(cwd, 'pr', extraRules?.pr);
+  let rulesTxt = rulesPrompt(rules, 'los pull requests');
+  const cr = await repoAiRules(cwd, 'commit', extraRules?.commit);
+  if (cr.rules.length || cr.regex) rulesTxt += `\n\nEl TÍTULO del pull request sigue el mismo formato que los títulos de commit del repositorio:${rulesPrompt(cr, 'los títulos de commit')}`;
+  const sys = system + rulesTxt;
+  const user = `${await branchContext(cwd)}Rama origen: ${source}\nRama destino: ${target}\n\nCommits:\n${log}\n\nArchivos:\n${stat}\n\nCambios (AÑADE = código nuevo, ELIMINA = código que se quita, ANTES → DESPUÉS):\n${cut(readableDiff(diff), 14000)}${template ? `\n\nPLANTILLA del repositorio para la descripción:\n${cut(template, 4000)}` : ''}`;
+  const r = await aiTitled(cfg, sys, user, cr.regex);
+  return { ...r, rulesFrom: [...rules.rules, ...cr.rules].map(x => x.source).concat(cr.regex ? ['hook commit-msg'] : []) };
 }
 
 async function aiReviewPr(cwd, cfg, { base, head, title, body }) {
@@ -1245,7 +1384,10 @@ const actions = {
       { detached: true, windowsHide: false, stdio: 'ignore' }).unref();
     return '';
   },
-  aiCommitMessage: (cwd, { ai }) => aiCommitMessage(cwd, ai),
+  aiCommitMessage: (cwd, { ai, rules }) => aiCommitMessage(cwd, ai, rules?.commit),
+  aiRulesInfo: async (cwd, { rules }) => ({ commit: await repoAiRules(cwd, 'commit', rules?.commit), pr: await repoAiRules(cwd, 'pr', rules?.pr) }),
+  openspecInfo: cwd => openspecInfo(cwd),
+  openspecChange: (cwd, { name }) => openspecChange(cwd, name),
   aiExplainCommit: (cwd, { ai, hash, jira }) => aiExplainCommit(cwd, ai, hash, jira),
   aiExplainBranch: (cwd, { ai, branch, base, jira }) => aiExplainBranch(cwd, ai, { branch, base, jira }),
   async rangeLog(cwd, { base, head }) {
@@ -1254,7 +1396,7 @@ const actions = {
     const count = Number((await git(cwd, ['rev-list', '--no-merges', '--count', `${b}..${head}`])).trim()) || 0;
     return { count, text: text.slice(0, 20000) };
   },
-  aiPullRequest: (cwd, { ai, source, target, template }) => aiPullRequest(cwd, ai, { source, target, template }),
+  aiPullRequest: (cwd, { ai, source, target, template, rules }) => aiPullRequest(cwd, ai, { source, target, template, extraRules: rules }),
   aiReviewPr: (cwd, { ai, ...args }) => aiReviewPr(cwd, ai, args),
 };
 

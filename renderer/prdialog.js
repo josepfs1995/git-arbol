@@ -175,8 +175,10 @@ async function prDialog(source, target) {
     b.disabled = true; b.classList.add('busy'); b.lastChild.textContent = 'Generando…';
     try {
       const tp = templates.find(x => x.path === E.template.value);
-      const r = await window.api.action(t.path, 'aiPullRequest', { ai: await ensureAi(), source: E.source.value, target: E.target.value, template: tp?.content || '' });
+      const r = await window.api.action(t.path, 'aiPullRequest', { ai: await ensureAi(), source: E.source.value, target: E.target.value, template: tp?.content || '', rules: aiRulesOf(t) });
       E.title.value = r.title; E.body.value = r.description; lastTemplate = '';
+      if (r.rulesFrom?.length) toast(`Siguiendo: ${r.rulesFrom.join(', ')}`, 'ok');
+      if (r.ruleWarning) toast(r.ruleWarning, 'err');
     } catch (err) { toast(cleanErr(err), 'err'); }
     b.disabled = false; b.classList.remove('busy'); b.lastChild.textContent = 'Generar título y descripción';
   };

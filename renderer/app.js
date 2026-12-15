@@ -288,6 +288,7 @@ async function refresh(t = tab(), quiet = false) {
   renderAll();
   loadPrs(t);
   loadJira(t);
+  loadOpenspec(t);
   // Si hay un diff abierto del directorio de trabajo, se recarga para reflejar los cambios.
   if (t.diff && ['staged', 'unstaged', 'untracked'].includes(t.diff.mode)) {
     const still = [...(t.data?.status.staged || []), ...(t.data?.status.unstaged || [])].some(f => f.path === t.diff.file);
@@ -473,6 +474,10 @@ function renderSidebar() {
 
   // JIRA (tareas sin asignar / mías)
   box.appendChild(jiraSection());
+
+  // OPENSPEC (cambios abiertos del repositorio)
+  const os = ospecSection();
+  if (os) box.appendChild(os);
 
   // WORKTREES
   const wts = d.worktrees.filter(w => match(w.path, w.branch));
@@ -960,7 +965,9 @@ function renderWip() {
     <div class="cnt"></div>
     <textarea data-desc placeholder="Descripción (opcional)" spellcheck="false"></textarea>
     <button class="primary cb-btn" data-commit></button>
-    <div class="ai-hint"><a class="ai-switch" title="Cambiar de IA">${icon('sparkle', 12)}${esc(aiLabel())} ${icon('caretDown', 11)}</a> · usa ${stageAll ? 'todos los cambios (no hay nada preparado)' : 'solo los ' + s.staged.length + ' archivo(s) preparados'}</div></div>`);
+    <div class="ai-hint"><a class="ai-switch" title="Cambiar de IA">${icon('sparkle', 12)}${esc(aiLabel())} ${icon('caretDown', 11)}</a> · usa ${stageAll ? 'todos los cambios (no hay nada preparado)' : 'solo los ' + s.staged.length + ' archivo(s) preparados'}</div>
+    <div class="ai-rules hidden" title="Reglas que sigue la IA al generar el mensaje (clic para verlas o añadir las tuyas)"></div></div>`);
+  fillRulesHint($('.ai-rules', box), t);
   const ti = $('[data-title]', box), de = $('[data-desc]', box), cnt = $('.cnt', box), btn = $('[data-commit]', box);
   ti.value = t.draft.title; de.value = t.draft.description;
   const upd = () => {
@@ -1008,10 +1015,11 @@ function renderWip() {
     b.disabled = true; b.classList.add('busy'); b.lastChild.textContent = 'Generando…';
     try {
       const ai = await ensureAi();
-      const r = await window.api.action(t.path, 'aiCommitMessage', { ai });
+      const r = await window.api.action(t.path, 'aiCommitMessage', { ai, rules: aiRulesOf(t) });
       t.draft = { title: r.title, description: r.description };
       if (tab() === t && t.selected === WIP) { ti.value = r.title; de.value = r.description; upd(); }
-      toast(`Generado a partir de ${r.scope}`, 'ok');
+      toast(`Generado a partir de ${r.scope}${r.rulesFrom?.length ? `\nSiguiendo: ${r.rulesFrom.join(', ')}` : ''}`, 'ok');
+      if (r.ruleWarning) toast(r.ruleWarning, 'err');
     } catch (err) { toast(cleanErr(err), 'err'); }
     b.disabled = false; b.classList.remove('busy'); b.lastChild.textContent = 'Generar con IA';
   };
@@ -1431,6 +1439,7 @@ function aiMenu(e) {
     '-',
     ...(cur === 'copilot' ? [[icon('sparkle', 14) + `<span>Modelo de Copilot: <b>${esc(prettyModel(settings.ai.copilotModel || 'auto'))}</b> ›</span>`, () => copilotModelPicker()]] : []),
     [icon('sparkle', 14) + 'Explicar la rama actual…', () => explainBranch()],
+    [icon('list', 14) + 'Reglas de IA de este repositorio…', () => aiRulesDlg()],
     [icon('gear', 14) + 'Configurar IA…', () => aiSettings()],
   ]);
 }

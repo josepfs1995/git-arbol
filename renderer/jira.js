@@ -359,6 +359,7 @@ async function attendIssue(i) {
   const dlg = h(`<form class="dialog at-dlg"><h3>${icon('sparkle', 18)} Atender ${esc(i.key)} con IA</h3>
     <div class="jb-issue"><span class="jira ${esc(i.statusColor || '')}"><b>${esc(i.key)}</b><span class="js">${esc(i.status || '')}</span></span><span>${esc(i.summary || '')}</span></div>
     <label>Agente</label><div class="at-agents"><div class="side-empty">Buscando agentes instalados…</div></div>
+    ${t.ospec?.enabled ? `<label class="check at-os"><input type="checkbox" name="os" ${settings.attendOpenspec === false ? '' : 'checked'}/> <span><b>Usar OpenSpec</b>: crear primero la propuesta (proposal, design, tasks) sin programar; después la implementas con «Implementar con IA» desde la sección OpenSpec.</span></label>` : ''}
     <label>Rama</label><div class="at-branch"></div>
     <label>Prompt <small>(puedes editarlo)</small></label><textarea name="prompt" spellcheck="false"></textarea>
     <div class="at-imgs note"></div>
@@ -380,7 +381,14 @@ async function attendIssue(i) {
       + (dirty ? `<div class="note">Tienes ${dirty} cambio(s) sin confirmar: guárdalos o haz commit para cambiar de rama.</div>` : '');
   }
   const branchName = () => (onIt ? cur.name : branchMode === 'create' ? prop.name : branchMode === 'switch' ? existing : cur?.name);
-  const setPrompt = () => { if (!f.prompt.dataset.edited) f.prompt.value = attendPrompt(i, branchName()); };
+  const useOs = () => !!f.os?.checked;
+  const setPrompt = () => {
+    if (f.prompt.dataset.edited) return;
+    f.prompt.value = useOs()
+      ? `${ospecLead('propose', f.agent?.value || settings.attendAgent, `Tarea de Jira ${i.key}: ${i.summary || ''}`)}${branchName() ? `\n\nRama actual: ${branchName()}.` : ''}\nUsa la tarea de Jira de abajo como requisito (y sus imágenes adjuntas si las hay). Crea solo los artefactos de planificación; no implementes todavía.\n\n---\n${jiraPlain(i)}`
+      : attendPrompt(i, branchName());
+  };
+  if (f.os) f.os.onchange = () => { settings.attendOpenspec = f.os.checked; persist(); setPrompt(); };
   $$('input[name=br]', dlg).forEach(r => { r.onchange = () => { branchMode = r.value; setPrompt(); }; if (r.checked) branchMode = r.value; });
   f.prompt.oninput = () => { f.prompt.dataset.edited = '1'; };
   setPrompt();
@@ -402,6 +410,8 @@ async function attendIssue(i) {
   const pref = avail.includes(settings.attendAgent) ? settings.attendAgent : avail[0];
   box.innerHTML = Object.entries(AGENTS).map(([k, a]) => `<label class="at-agent ${found[k] ? '' : 'off'}"><input type="radio" name="agent" value="${k}" ${k === pref ? 'checked' : ''} ${found[k] ? '' : 'disabled'}/>
     <span><b>${esc(a.name)}</b><small>${found[k] ? esc(a.desc) : 'No instalado'}</small></span></label>`).join('');
+  $$('input[name=agent]', dlg).forEach(r => { r.onchange = setPrompt; });
+  setPrompt();
   go.disabled = false;
   dlg.onsubmit = async e => {
     e.preventDefault();
@@ -424,6 +434,7 @@ async function attendIssue(i) {
       close();
       toast(`${i.key} enviada a ${AGENTS[agent].name}\nTarea guardada en ${r.file}`, 'ok');
       refresh(t);
+      if (useOs()) setTimeout(() => loadOpenspec(t, true), 30000);
     } catch (err) { msg.textContent = cleanErr(err); go.disabled = false; refresh(t); }
   };
 }
