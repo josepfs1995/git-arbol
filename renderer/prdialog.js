@@ -44,7 +44,12 @@ function multiPick(placeholder, items, { selected = [], kind = 'user' } = {}) {
   input.onfocus = open;
   input.oninput = open;
   input.onblur = () => setTimeout(() => list.classList.add('hidden'), 120);
-  input.onkeydown = e => { if (e.key === 'Backspace' && !input.value && sel.size) { sel.delete([...sel].pop()); drawChips(); drawList(); } };
+  input.onkeydown = e => {
+    if (e.key === 'Backspace' && !input.value && sel.size) { sel.delete([...sel].pop()); drawChips(); drawList(); }
+    // Enter elige la primera opción de la lista (y no envía el formulario).
+    if (e.key === 'Enter') { e.preventDefault(); const first = $('.mp-opt', list); if (first && !list.classList.contains('hidden')) first.dispatchEvent(new MouseEvent('mousedown', { cancelable: true })); }
+    if (e.key === 'Escape' && !list.classList.contains('hidden')) { e.stopPropagation(); list.classList.add('hidden'); }
+  };
   $('.mp-box', el).onclick = () => input.focus();
   drawChips();
   el.values = () => [...sel];
@@ -197,7 +202,11 @@ async function prDialog(source, target) {
       const r = await window.api.action(t.path, 'createPullRequest', { ...v, profileId: state.profileId });
       loadPrs(t, true);
       close();
-      if (r.created) toast(`Pull request${r.number ? ' #' + r.number : ''} creado${r.warnings?.length ? '\n' + r.warnings.join('\n') : ''}`, r.warnings?.length ? '' : 'ok', r.url);
+      if (r.created) {
+        toast(`Pull request${r.number ? ' #' + r.number : ''} creado`, 'ok', r.url);
+        // Lo que no se pudo aplicar (revisores, asignados, etiquetas) se muestra en un aviso que no desaparece solo.
+        if (r.warnings?.length) confirmDialog(`Pull request${r.number ? ' #' + r.number : ''} creado, pero con avisos`, r.warnings.join('\n\n') + '\n\nPuedes completarlo en la web del pull request.', 'Abrir en el navegador').then(ok => ok && r.url && window.api.openExternal(r.url));
+      }
       else if (r.existing) toast('Ya existe un pull request para esta rama', '', r.url);
       else toast('Se abrió el navegador para terminar de crear el pull request', 'ok', r.url);
       refresh(t, true);

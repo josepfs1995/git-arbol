@@ -388,7 +388,22 @@ const CREATE = {
     const extra = async (what, fn) => { try { await fn(); } catch (e) { warnings.push(`${what}: ${e.message}`); } };
     if (a.reviewers?.length) await extra('Revisores', () => req(`${base}/pulls/${p.number}/requested_reviewers`, { method: 'POST', headers: H, body: { reviewers: a.reviewers } }));
     if (a.assignees?.length) await extra('Asignados', () => req(`${base}/issues/${p.number}/assignees`, { method: 'POST', headers: H, body: { assignees: a.assignees } }));
-    if (a.labels?.length) await extra('Etiquetas', () => req(`${base}/issues/${p.number}/labels`, { method: 'POST', headers: H, body: { labels: a.labels } }));
+    if (a.labels?.length) {
+      // POST /labels y, si falla, PATCH del issue (otro permiso del token). Después se comprueba que quedaron puestas.
+      let err = null;
+      try { await req(`${base}/issues/${p.number}/labels`, { method: 'POST', headers: H, body: { labels: a.labels } }); } catch (e) { err = e; }
+      if (err) {
+        try { await req(`${base}/issues/${p.number}`, { method: 'PATCH', headers: H, body: { labels: a.labels } }); err = null; } catch (e) { err = e; }
+      }
+      let missing = [];
+      try {
+        const now = await req(`${base}/issues/${p.number}/labels`, { headers: H });
+        const have = new Set((now || []).map(l => String(l.name).toLowerCase()));
+        missing = a.labels.filter(l => !have.has(String(l).toLowerCase()));
+      } catch { /* sin lectura: se confía en la respuesta anterior */ }
+      if (err) warnings.push(`Etiquetas (${a.labels.join(', ')}): ${err.message}`);
+      else if (missing.length) warnings.push(`Etiquetas: GitHub no aplicó ${missing.join(', ')} (puede que tu usuario no tenga permiso para etiquetar o que una regla del repositorio las quite).`);
+    }
     return { url: p.html_url, number: p.number, warnings };
   },
   async gitlab(cfg, repo, a) {
@@ -804,4 +819,4 @@ async function prRequestCopilot(profileId, remote, number) {
   try { await requestCopilotApi(cfg, repo, number); return { ok: true }; } catch (e) { return { fallback: { repoArg }, error: e.message }; }
 }
 
-module.exports = { jiraAttachment, jiraSearch, jiraBoards, jiraAssignMe, _COMMENTS: COMMENTS, _jiraWikiToMd: jiraWikiToMd, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };
+module.exports = { _CREATE: CREATE, jiraAttachment, jiraSearch, jiraBoards, jiraAssignMe, _COMMENTS: COMMENTS, _jiraWikiToMd: jiraWikiToMd, githubToken, init, publicList, connect, disconnect, deleteProfile, prList, prDetail, prComments, prCreate, prMeta, prReview, prRequestCopilot, jiraIssues };
