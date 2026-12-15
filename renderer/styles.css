@@ -916,3 +916,9 @@ button.rv:disabled { opacity: .45; cursor: default; }
 .af-pop .af-empty { padding: 10px; color: var(--text-2); text-align: center; }
 .af-pop .af-foot { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-2); }
 .af-pop .af-foot button { padding: 3px 10px; font-size: 12px; }
+
+/* 1.0.13: lista de ramas del commit abierta mientras se arrastra una rama */
+.bt.drag-open { z-index: 12; }
+.bt.drag-open .bt-pop { display: flex; }
+.bt.drag-open .more { background: var(--accent-2); color: #fff; }
+.bt-pop .pill.drop-ok, .bt .more.drop-ok { outline: 2px solid var(--accent); outline-offset: 1px; }

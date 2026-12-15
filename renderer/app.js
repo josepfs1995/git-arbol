@@ -756,6 +756,7 @@ function renderGraph() {
   body.appendChild(frag);
   $$('.pill[data-ref]', body).forEach(p => makeDraggable(p, p.dataset.ref));
   $$('.bt .more', body).forEach(makeDropZone);
+  $$('.bt', body).filter(b => $('.bt-pop', b)).forEach(openOnDrag);
 
   if (d.commits.length >= d.limit) {
     const more = h(`<div class="load-more" style="top:${commits.length * ROW_H}px"><button>Cargar más commits (mostrando ${d.limit})</button></div>`);
@@ -1310,6 +1311,19 @@ function makeDraggable(el, ref) {
     if (src && src !== ref) dropOnRefs(e, src, el, ref);
   });
 }
+
+// Mientras se arrastra una rama no hay :hover, así que la lista de ramas del commit ("+N") se abre a mano
+// para poder soltar sobre la rama concreta.
+function openOnDrag(bt) {
+  bt.addEventListener('dragenter', () => {
+    if (!dragRef) return;
+    $$('.bt.drag-open').forEach(x => x !== bt && x.classList.remove('drag-open'));
+    bt.classList.add('drag-open');
+  });
+  bt.addEventListener('dragleave', e => { if (!bt.contains(e.relatedTarget)) bt.classList.remove('drag-open'); });
+  bt.addEventListener('drop', () => bt.classList.remove('drag-open'), true);
+}
+document.addEventListener('dragend', () => $$('.bt.drag-open').forEach(x => x.classList.remove('drag-open')));
 
 // La pastilla "+N" de un commit con varias ramas también acepta que se suelte una rama encima.
 function makeDropZone(el) {
