@@ -738,11 +738,11 @@ async function jiraSearch(profileId, { mode = 'unassigned', board, sprintOnly = 
   if (!j) return { connected: false, issues: [] };
   const id = Number(board);
   if (!Number.isInteger(id) || id <= 0) return { connected: true, needsBoard: true, issues: [] };
-  const who = mode === 'mine' ? 'assignee = currentUser()' : 'assignee is EMPTY';
+  const who = mode === 'mine' ? 'assignee = currentUser() AND ' : mode === 'all' ? '' : 'assignee is EMPTY AND ';
   const keys = [...new Set((projects || []).map(x => String(x).toUpperCase()).filter(x => /^[A-Z][A-Z0-9_]{0,19}$/.test(x)))];
-  const jql = `${keys.length ? `project in (${keys.join(',')}) AND ` : ''}${who} AND statusCategory != Done${sprintOnly ? ' AND sprint in openSprints()' : ''} ORDER BY priority DESC, updated DESC`;
+  const jql = `${keys.length ? `project in (${keys.join(',')}) AND ` : ''}${who}statusCategory != Done${sprintOnly ? ' AND sprint in openSprints()' : ''} ORDER BY priority DESC, updated DESC`;
   try {
-    const issues = await jira.boardIssues(j.cfg, j.kind, id, jql, Math.min(100, max));
+    const issues = await jira.boardIssues(j.cfg, j.kind, id, jql, mode === 'all' ? 100 : Math.min(100, max));
     return { connected: true, jql, issues: issues.map(i => jira.brief(j.cfg, i)) };
   } catch (e) {
     if (e.status === 404) throw new Error('No se encontró el tablero o no tienes acceso. Elige otro con el engranaje de la sección Jira.');

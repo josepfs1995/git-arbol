@@ -61,7 +61,7 @@ function jiraSection() {
     if (!cfg.board) {
       return msg(`${icon('ticket', 12)} <b>Elige el tablero de Jira</b> de este repositorio para ver sus tareas`, () => jiraBoardDlg(t), 'pr-connect');
     }
-    const bar = h(`<div class="jr-bar"><button data-m="unassigned">Sin asignar</button><button data-m="mine">Mías</button>
+    const bar = h(`<div class="jr-bar"><button data-m="unassigned">Sin asignar</button><button data-m="mine">Mías</button><button data-m="all" title="Todas las tareas abiertas del tablero, de cualquier persona">Todas</button>
       <span class="jr-proj" title="Tablero: ${esc(cfg.board.name)}${cfg.sprintOnly ? ' (sprint activo)' : ''} — clic para cambiar">${esc(cfg.board.name)}${cfg.sprintOnly ? ' · sprint' : ''}</span></div>`);
     $$('[data-m]', bar).forEach(b => {
       b.classList.toggle('on', b.dataset.m === mode);
@@ -91,15 +91,20 @@ function jiraSection() {
     }
     if (!st || (st.state === 'loading' && !st.data)) return msg('Cargando tareas…');
     if (st.state === 'error') msg(`${esc(st.error)}<br><u>Reintentar</u>`, () => loadJira(t, true), 'pr-err');
-    if (st.data && !all.length && st.state !== 'error') msg(mode === 'mine' ? 'No tienes tareas abiertas en este tablero.' : 'No hay tareas sin asignar en este tablero.');
+    if (st.data && !all.length && st.state !== 'error') msg(mode === 'mine' ? 'No tienes tareas abiertas en este tablero.' : mode === 'all' ? 'No hay tareas abiertas en este tablero.' : 'No hay tareas sin asignar en este tablero.');
+    // Si el filtro es una clave de Jira que no está en la lista, se ofrece abrirla igual.
+    const typed = (searchText || '').trim().toUpperCase();
+    if (/^[A-Z][A-Z0-9_]*-\d+$/.test(typed) && !all.some(i => i.key === typed)) {
+      msg(`${icon('ticket', 12)} Abrir <b>${esc(typed)}</b> (no está en esta lista)`, () => openJiraCard(typed), 'pr-connect');
+    } else if (st.data && all.length && !list.length && searchText) msg(`Ninguna tarea coincide. ${mode !== 'all' ? 'Prueba en «Todas».' : ''}`);
     for (const i of list) {
       const br = branchForKey(d, i.key);
       const bug = JIRA_BUG.test(i.type || '');
       const el = sideItem({
         ico: `<span class="jr-type ${bug ? 'bug' : i.subtask ? 'sub' : ''}" title="${esc(i.type || '')}"></span>`,
-        name: i.key, sub: i.summary,
+        name: i.key, sub: mode === 'all' && i.assignee ? `${i.summary} · ${i.assignee}` : i.summary,
         meta: `${br ? `<span class="jr-br" title="Ya tiene rama: ${esc(br)}">${icon('branch', 12)}</span>` : ''}<span class="jr-st ${esc(i.statusColor || '')}" title="${esc(i.status || '')}"></span>`,
-        title: `${i.key} · ${i.type || ''} · ${i.status || ''}${i.priority ? ' · prioridad ' + i.priority : ''}\n${i.summary}${br ? '\nRama: ' + br : ''}\n\nClic: ver la tarjeta · Doble clic: crear rama`,
+        title: `${i.key} · ${i.type || ''} · ${i.status || ''}${i.priority ? ' · prioridad ' + i.priority : ''}\nAsignada a: ${i.assignee || 'nadie'}\n${i.summary}${br ? '\nRama: ' + br : ''}\n\nClic: ver la tarjeta · Doble clic: crear rama`,
         acts: [br ? ['Ir a rama', () => goToBranch(br), `Cambiar a ${br}`] : ['Rama', () => branchFromIssue(i), 'Crear una rama para atender esta tarea']],
         onClick: () => openJiraCard(i.key),
         onDbl: () => (br ? goToBranch(br) : branchFromIssue(i)),
