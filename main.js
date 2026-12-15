@@ -479,11 +479,11 @@ async function openspecInfo(cwd) {
   const commands = {};
   try {
     for (const f of fs.readdirSync(path.join(root, '.github', 'prompts'))) {
-      const m = f.match(/^((?:opsx|openspec)[-_](propose|proposal|apply|archive|explore))\.prompt\.md$/i);
+      const m = f.match(/^((?:opsx|openspec)[-_]([a-z]+))\.prompt\.md$/i);
       if (m) commands[m[2].toLowerCase() === 'proposal' ? 'propose' : m[2].toLowerCase()] = { vscode: '/' + m[1], file: `.github/prompts/${f}` };
     }
   } catch { /* sin prompts */ }
-  for (const k of ['propose', 'apply', 'archive', 'explore']) {
+  for (const k of ['propose', 'apply', 'archive', 'explore', 'update', 'sync']) {
     const f = path.join(root, '.claude', 'commands', 'opsx', `${k}.md`);
     if (fs.existsSync(f)) (commands[k] ||= {}).claude = `/opsx:${k}`;
   }

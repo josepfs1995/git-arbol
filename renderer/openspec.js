@@ -75,7 +75,7 @@ async function loadOpenspec(t, force) {
   if (tab() === t && (force || before !== JSON.stringify(t.ospec.changes || null))) renderSidebar();
 }
 
-const OS_VERB = { propose: 'crear una propuesta de cambio', apply: 'implementar las tareas del cambio', archive: 'archivar el cambio', explore: 'explorar una idea' };
+const OS_VERB = { propose: 'crear una propuesta de cambio', apply: 'implementar las tareas del cambio', archive: 'archivar el cambio', explore: 'explorar una idea', update: 'actualizar los artefactos del cambio (propuesta, diseño, specs y tareas) manteniéndolos coherentes', sync: 'sincronizar los specs del cambio con los specs principales' };
 // Primera línea del prompt: el comando del agente si el repositorio lo define (VS Code: /opsx-*, Claude: /opsx:*),
 // o una instrucción que apunta al archivo del flujo (para la CLI de Copilot y otros agentes).
 function ospecLead(kind, agent, arg) {
@@ -111,10 +111,12 @@ function ospecSection() {
           { head: c.name },
           [icon('eye', 14) + 'Ver el cambio', () => ospecDlg(c.name)],
           [icon('sparkle', 14) + 'Implementar con IA (apply)…', () => ospecRun('apply', c.name)],
+          [icon('pencil', 14) + 'Actualizar la planificación con IA (update)…', () => ospecRun('update', c.name)],
+          o.commands?.sync ? [icon('refresh', 14) + 'Sincronizar specs con IA (sync)…', () => ospecRun('sync', c.name)] : null,
           [icon('sparkle', 14) + 'Archivar con IA (archive)…', () => ospecRun('archive', c.name)],
           '-',
           [icon('file', 14) + 'Copiar nombre', () => { navigator.clipboard.writeText(c.name); toast(`${c.name} copiado`, 'ok'); }],
-        ]),
+        ].filter(Boolean)),
       }));
     }
   }, btns);
@@ -143,6 +145,7 @@ async function ospecDlg(name) {
     <div class="md os-body"></div>
     <div class="actions"><button class="secondary" data-copy>${icon('file', 13)} Copiar nombre</button><span class="grow"></span>
       <button class="secondary" data-close>Cerrar</button>
+      <button class="secondary" data-update title="Revisar la propuesta, el diseño, los specs o las tareas (/opsx-update)">${icon('pencil', 13)} Actualizar con IA</button>
       <button class="${full ? 'secondary' : 'primary'}" data-apply>${icon('sparkle', 13)} Implementar con IA</button>
       <button class="${full ? 'primary' : 'secondary'}" data-archive>${icon('sparkle', 13)} Archivar con IA</button></div></div>`);
   const close = openModal(dlg);
@@ -153,6 +156,7 @@ async function ospecDlg(name) {
   $('[data-close]', dlg).onclick = () => close();
   $('[data-copy]', dlg).onclick = () => { navigator.clipboard.writeText(name); toast(`${name} copiado`, 'ok'); };
   $('[data-apply]', dlg).onclick = () => { close(); ospecRun('apply', name); };
+  $('[data-update]', dlg).onclick = () => { close(); ospecRun('update', name); };
   $('[data-archive]', dlg).onclick = () => { close(); ospecRun('archive', name); };
 }
 
@@ -160,13 +164,15 @@ async function ospecDlg(name) {
 function ospecRun(kind, name = '') {
   const arg = kind === 'propose' ? '' : name;
   agentLaunchDlg({
-    title: { propose: 'Nueva propuesta de OpenSpec', apply: `Implementar ${name}`, archive: `Archivar ${name}`, explore: 'Explorar con OpenSpec' }[kind],
+    title: { propose: 'Nueva propuesta de OpenSpec', apply: `Implementar ${name}`, archive: `Archivar ${name}`, explore: 'Explorar con OpenSpec', update: `Actualizar ${name}`, sync: `Sincronizar specs de ${name}` }[kind],
     info: kind === 'propose' ? '<p class="muted">Describe el cambio después del comando. El agente creará la propuesta, el diseño y las tareas en <code>openspec/changes/</code> sin tocar el código.</p>'
       : kind === 'apply' ? '<p class="muted">El agente implementará las tareas pendientes de <code>tasks.md</code> y las irá marcando.</p>'
+      : kind === 'update' ? '<p class="muted">Indica qué hay que revisar. El agente actualizará la propuesta, el diseño, los specs y las tareas del cambio manteniéndolos coherentes, sin implementar.</p>'
+      : kind === 'sync' ? '<p class="muted">El agente pasará los specs delta del cambio a <code>openspec/specs/</code> sin archivar el cambio.</p>'
       : '<p class="muted">El agente fusionará los specs del cambio con <code>openspec/specs/</code> y lo moverá a <code>changes/archive/</code>.</p>',
     id: name || 'openspec-propuesta',
-    build: agent => ospecLead(kind, agent, arg) + (kind === 'propose' ? ' DESCRIBE AQUÍ EL CAMBIO' : ''),
-    select: kind === 'propose' ? 'DESCRIBE AQUÍ EL CAMBIO' : '',
+    build: agent => ospecLead(kind, agent, arg) + (kind === 'propose' ? ' DESCRIBE AQUÍ EL CAMBIO' : kind === 'update' ? '\n\nQué cambiar: DESCRIBE AQUÍ QUÉ HAY QUE REVISAR' : ''),
+    select: kind === 'propose' ? 'DESCRIBE AQUÍ EL CAMBIO' : kind === 'update' ? 'DESCRIBE AQUÍ QUÉ HAY QUE REVISAR' : '',
     after: t => setTimeout(() => loadOpenspec(t, true), 20000),
   });
 }
@@ -201,7 +207,7 @@ async function agentLaunchDlg({ title, info = '', id, build, select = '', after 
   dlg.onsubmit = async e => {
     e.preventDefault();
     const agent = f.agent.value;
-    if (select && f.prompt.value.includes(select)) { msg.textContent = 'Describe el cambio en el prompt.'; return; }
+    if (select && f.prompt.value.includes(select)) { msg.textContent = 'Completa el texto en mayúsculas del prompt.'; return; }
     settings.attendAgent = agent; persist();
     go.disabled = true; msg.textContent = `Abriendo ${AGENTS[agent].name}…`;
     try {
