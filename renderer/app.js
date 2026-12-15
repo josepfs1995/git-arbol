@@ -107,7 +107,7 @@ function renderProfileBtn() {
 
 async function applyIdentity() {
   const p = profile();
-  await window.api.setIdentity(p ? { name: p.authorName, email: p.authorEmail } : null);
+  await window.api.setIdentity(p ? { name: p.authorName, email: p.authorEmail, profileId: p.id } : null);
 }
 
 function closePMenu() { $('.pmenu')?.remove(); }

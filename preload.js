@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld('api', {
   aiModels: (cfg) => ipcRenderer.invoke('ai:models', cfg),
   copilotStatus: (cfg, install) => ipcRenderer.invoke('ai:copilotStatus', cfg, install),
   aiAgents: () => ipcRenderer.invoke('ai:agents'),
-  setIdentity: (id) => { identity = id && (id.name || id.email) ? { name: id.name || '', email: id.email || '' } : null; return ipcRenderer.invoke('profile:identity', identity); },
+  setIdentity: (id) => { identity = id && (id.name || id.email || id.profileId) ? { name: id.name || '', email: id.email || '', profileId: id.profileId || null } : null; return ipcRenderer.invoke('profile:identity', identity); },
   avatarUrl: (email) => ipcRenderer.invoke('profile:avatar', email),
   globalIdentity: () => ipcRenderer.invoke('git:globalIdentity'),
   integList: (pid) => ipcRenderer.invoke('integ:list', pid),

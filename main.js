@@ -30,7 +30,7 @@ function run(cmd, cwd, args, extraEnv = {}) {
 const { AsyncLocalStorage } = require('async_hooks');
 const callIdentity = new AsyncLocalStorage();
 let identity = null;
-const normId = id => (id && (id.name || id.email) ? { name: id.name || '', email: id.email || '' } : null);
+const normId = id => (id && (id.name || id.email || id.profileId) ? { name: id.name || '', email: id.email || '', profileId: id.profileId || null } : null);
 const identityArgs = () => {
   const id = callIdentity.getStore() !== undefined ? callIdentity.getStore() : identity;
   return [
@@ -38,7 +38,36 @@ const identityArgs = () => {
     ...(id?.email ? ['-c', `user.email=${id.email}`] : []),
   ];
 };
-const git = (cwd, args, env) => run('git', cwd, ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...identityArgs(), ...args], env);
+// fetch / pull / push con la cuenta de GitHub del perfil activo (su integración de GitHub), en lugar de la única
+// cuenta que guarda el gestor de credenciales del sistema para github.com. Solo afecta a URL https de github.com;
+// el token va en una variable de entorno del proceso de git, nunca en los argumentos.
+const NET_CMDS = new Set(['fetch', 'pull', 'push', 'ls-remote']);
+function netAuth(args) {
+  if (!NET_CMDS.has(args[0])) return null;
+  const id = callIdentity.getStore() !== undefined ? callIdentity.getStore() : identity;
+  let token = '';
+  try { token = id?.profileId ? integ.githubToken(id.profileId) : ''; } catch { token = ''; }
+  if (!token) return null;
+  return {
+    args: ['-c', 'credential.https://github.com.helper=',
+      '-c', 'credential.https://github.com.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=$GIT_ARBOL_GH_TOKEN"; }; f'],
+    env: { GIT_ARBOL_GH_TOKEN: token },
+  };
+}
+const GH_NOT_FOUND = /Repository not found|repository '[^']*github\.com[^']*' not found|Authentication failed for 'https:\/\/github\.com|could not read Username for 'https:\/\/github\.com/i;
+const git = async (cwd, args, env) => {
+  const na = netAuth(args);
+  try {
+    return await run('git', cwd, ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...identityArgs(), ...(na?.args || []), ...args], { ...(env || {}), ...(na?.env || {}) });
+  } catch (e) {
+    if (NET_CMDS.has(args[0]) && GH_NOT_FOUND.test(e.message)) {
+      e.message += na
+        ? '\n\nGit Árbol usó la cuenta de GitHub conectada en el perfil activo y GitHub no le da acceso a este repositorio (o ya no existe). Si es de otra cuenta, cambia al perfil que la tenga o reconecta GitHub en las integraciones del perfil con esa cuenta.'
+        : '\n\nSi el repositorio es privado, git está usando una cuenta de GitHub sin acceso (la que guarda el gestor de credenciales de Windows). Conecta GitHub en las integraciones del perfil activo con la cuenta dueña del repositorio: Git Árbol la usará para fetch, pull y push.';
+    }
+    throw e;
+  }
+};
 
 // ---------- Persistencia ----------
 const statePath = () => path.join(app.getPath('userData'), 'estado.json');
