@@ -908,6 +908,14 @@ async function ollamaModels(cfg) {
 }
 
 // ---------- Ramas, merge y pull requests ----------
+// Remoto al que sube el push de una rama y su referencia recién actualizada. named: "Push" desde el menú de la rama (usa el remoto por defecto).
+async function pushTarget(cwd, branch, named) {
+  const up = named ? '' : (await git(cwd, ['for-each-ref', '--format=%(upstream:remotename)', `refs/heads/${branch}`])).trim();
+  const remote = up || await defaultRemote(cwd);
+  const ref = `refs/remotes/${remote}/${branch}`;
+  await git(cwd, ['fetch', remote, `+refs/heads/${branch}:${ref}`]);
+  return { remote, ref };
+}
 async function currentBranch(cwd) {
   return (await git(cwd, ['branch', '--show-current'])).trim();
 }
@@ -1060,6 +1068,33 @@ const actions = {
   createTag: (cwd, { name, hash, message }) => git(cwd, ['tag', ...(message ? ['-a', '-m', message] : []), name, hash]),
 
   pullRebase: cwd => git(cwd, ['pull', '--rebase', '--autostash']),
+  // Push rechazado porque el remoto tiene commits nuevos: los trae (fetch) y dice qué falta, sin tocar la rama.
+  async pushDivergence(cwd, { name } = {}) {
+    const cur = await currentBranch(cwd);
+    const br = name || cur;
+    const { remote, ref } = await pushTarget(cwd, br, !!name);
+    const list = async range => (await git(cwd, ['log', '-z', '--format=%H%x1f%an%x1f%at%x1f%s', range])).split('\0').filter(Boolean)
+      .map(l => { const [hash, author, at, subject] = l.split('\x1f'); return { hash, author, date: at * 1000, subject }; });
+    const incoming = await list(`refs/heads/${br}..${ref}`);
+    // Si un commit "que falta" ya fue la punta de la rama local, no es nuevo: se reescribió aquí (amend, rebase, reset).
+    const past = new Set((await git(cwd, ['reflog', 'show', '--format=%H', `refs/heads/${br}`]).catch(() => '')).split('\n').filter(Boolean));
+    return { branch: br, remote, current: br === cur, incoming, outgoing: await list(`${ref}..refs/heads/${br}`), rewritten: incoming.some(c => past.has(c.hash)) };
+  },
+  // Pone los commits locales encima de los del remoto y vuelve a subir. Nunca fuerza el push.
+  async rebaseAndPush(cwd, { branch, named }) {
+    const cur = await currentBranch(cwd);
+    if (cur !== branch) throw new Error(`Ya no estás en ${branch}: cambia a esa rama y vuelve a intentarlo.`);
+    const { remote, ref } = await pushTarget(cwd, branch, named);
+    let out;
+    try {
+      out = await git(cwd, ['rebase', '--rebase-merges', '--autostash', ref]);
+    } catch (e) {
+      if ((await readStatus(cwd)).rebasing) throw new Error('El rebase se ha detenido por conflictos y todavía no se ha subido nada. Resuélvelos, prepara los archivos y pulsa Continuar en el aviso de arriba; cuando termine, pulsa Push. Con Abortar vuelves a como estabas.');
+      throw e;
+    }
+    await git(cwd, ['push', '-u', remote, `refs/heads/${branch}:refs/heads/${branch}`]);
+    return /autostash resulted in conflicts/i.test(out) ? 'Tus cambios sin confirmar chocan con los del remoto: siguen guardados en un stash (recupéralos con Pop).' : '';
+  },
   async push(cwd) {
     const br = await currentBranch(cwd);
     if (!br) throw new Error('HEAD está desacoplado: no hay rama que subir.');

@@ -994,3 +994,13 @@ button.rv:disabled { opacity: .45; cursor: default; }
 .gha-step .gha-dot svg { width: 8px; height: 8px; }
 .gha-run .actions button, .gha-dlg .actions button { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .gha-bar .jr-proj { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+
+/* 1.0.23: push rechazado */
+.pushrej { width: 580px; }
+.pushrej h3 { display: flex; align-items: center; gap: 8px; }
+.pushrej p { color: var(--text-2); line-height: 1.5; margin: 8px 0; }
+.pushrej p b { color: var(--text); }
+.pr-list { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); padding: 4px 0; }
+.pr-list .pr-row { display: flex; gap: 10px; padding: 4px 10px; font-size: 12.5px; }
+.pr-list .pr-s { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-list .pr-a, .pr-list code { color: var(--text-2); white-space: nowrap; font-size: 11.5px; }

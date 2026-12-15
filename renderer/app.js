@@ -1167,19 +1167,52 @@ async function run(name, args, okMsg, btn) {
   if (!t?.data) return false;
   btn?.classList.add('busy');
   $$('#toolbar .tb-btn').forEach(b => { b.disabled = true; });
-  let ok = true;
+  let ok = true, rejected = false;
   try {
     const out = await window.api.action(t.path, name, args);
     const txt = typeof out === 'string' ? out.trim() : '';
     toast(okMsg ? okMsg + (txt && txt.length < 500 ? '\n' + txt : '') : (txt || 'Hecho'), 'ok');
   } catch (e) {
     ok = false;
-    toast(cleanErr(e), 'err');
+    rejected = PUSH_REJECTED.test(cleanErr(e)) && ['push', 'pushBranch', 'rebaseAndPush'].includes(name);
+    if (!rejected) toast(cleanErr(e), 'err');
   } finally {
     btn?.classList.remove('busy');
     await refresh(t);
   }
+  if (rejected) await pushRejectedDlg(t, name === 'push' ? undefined : args.name || args.branch, name === 'pushBranch' || !!args.named);
   return ok;
+}
+
+// ---------- Push rechazado porque el remoto tiene commits que faltan en local ----------
+const PUSH_REJECTED = /! \[rejected\].*\((fetch first|non-fast-forward)\)/;
+async function pushRejectedDlg(t, branch, named) {
+  let d;
+  try {
+    d = await window.api.action(t.path, 'pushDivergence', { name: named ? branch : undefined });
+  } catch (e) { return toast('El remoto rechazó el push porque tiene commits que no tienes en local, y no se pudieron consultar.\n' + cleanErr(e), 'err'); }
+  await refresh(t); // el árbol muestra ya los commits recién traídos
+  if (t !== tab()) return;
+  const n = d.incoming.length;
+  if (!n) return toast(`${d.branch} ya está al día con ${d.remote}. Vuelve a pulsar Push.`);
+  const can = d.current && !d.rewritten;
+  const rows = d.incoming.slice(0, 30).map(c => `<div class="pr-row"><code>${esc(short(c.hash))}</code><span class="pr-s" title="${esc(c.subject)}">${esc(c.subject)}</span><span class="pr-a">${esc(c.author)} · ${esc(relDate(c.date))}</span></div>`).join('');
+  const dlg = h(`<div class="dialog pushrej"><h3>${icon('push', 16)} El remoto tiene commits que no tienes</h3>
+    <p>No es un problema de permisos. <b>${esc(d.remote)}/${esc(d.branch)}</b> tiene ${n === 1 ? '1 commit que falta' : `${n} commits que faltan`} en tu rama, y por eso se rechazó el push:</p>
+    <div class="pr-list">${rows}${n > 30 ? `<div class="pr-row">… y ${n - 30} más</div>` : ''}</div>
+    <p>${d.rewritten ? 'Alguno de esos commits ya estuvo en tu rama: parece que la reescribiste (amend, rebase o reset) después de subirla. Un rebase podría duplicar cambios, así que revísalo en el árbol antes de seguir.'
+    : d.current ? `Git Árbol puede poner ${d.outgoing.length === 1 ? 'tu commit' : `tus ${d.outgoing.length} commits`} encima y volver a subir. No se pierde nada del remoto, y si hay conflictos se detiene para que los resuelvas.`
+      : `Para integrarlos, cambia primero a ${esc(d.branch)} y pulsa Push.`}</p>
+    <div class="actions"><button class="secondary" data-no>${can ? 'Cancelar' : 'Cerrar'}</button>${can ? `<button class="primary" data-yes>Pull con rebase y volver a subir</button>` : ''}</div></div>`);
+  const close = openModal(dlg);
+  $('[data-no]', dlg).onclick = () => close();
+  if (can) {
+    $('[data-yes]', dlg).onclick = () => {
+      close();
+      if (t !== tab()) return;
+      run('rebaseAndPush', { branch: d.branch, named: !!named }, `${d.branch} actualizada y subida a ${d.remote}`, $('[data-act="push"]'));
+    };
+  }
 }
 
 const checkout = name => run('checkout', { branch: name }, `Cambiado a ${name}`);
