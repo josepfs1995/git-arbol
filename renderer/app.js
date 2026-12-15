@@ -542,7 +542,103 @@ function graphList(d) {
   if (d.status.total && d.head) {
     commits.unshift({ hash: WIP, parents: [d.head], subject: '// WIP', refs: [], wip: true, author: '', email: '', date: Date.now() });
   }
-  return commits;
+  return applyAuthorFilter(commits, tab());
+}
+
+// ---------- Filtro por autor ----------
+const authorKey = c => (c.author || '').trim().toLowerCase();
+// Deja solo los commits de los autores elegidos y une cada uno con su antecesor visible más cercano,
+// para que el árbol siga conectado (como git log --author con el historial simplificado).
+function applyAuthorFilter(commits, t) {
+  const f = t?.authorFilter;
+  if (!f?.size) return commits;
+  const keep = c => c.wip || f.has(authorKey(c));
+  const idx = new Map(commits.map(c => [c.hash, c]));
+  const near = new Map();
+  // --date-order: los padres siempre van después de sus hijos, así que se recorre de abajo arriba.
+  for (let i = commits.length - 1; i >= 0; i--) {
+    const c = commits[i];
+    if (keep(c)) { near.set(c.hash, [c.hash]); continue; }
+    const s = new Set();
+    for (const p of c.parents) for (const a of near.get(p) || []) s.add(a);
+    near.set(c.hash, [...s].slice(0, 6));
+  }
+  return commits.filter(keep).map(c => {
+    const ps = new Set();
+    for (const p of c.parents) for (const a of idx.has(p) ? near.get(p) || [] : [p]) ps.add(a);
+    return { ...c, parents: [...ps] };
+  });
+}
+
+function setAuthorFilter(t, keys) {
+  t.authorFilter = new Set(keys);
+  renderGraph();
+  if (t.selected && t.selected !== WIP && !$(`.commit-row[data-hash="${t.selected}"]`)) { t.selected = null; renderDetail(); }
+}
+
+function renderAuthorFilterBar() {
+  const t = tab(), bar = $('#graph-filter'), f = t?.authorFilter;
+  $('#af-head')?.classList.toggle('on', !!f?.size);
+  if (!bar) return;
+  if (!f?.size || !t.data) { bar.classList.add('hidden'); bar.innerHTML = ''; return; }
+  const names = new Map();
+  for (const c of t.data.commits) { const k = authorKey(c); if (f.has(k) && !names.has(k)) names.set(k, c.author); }
+  const n = t.data.commits.filter(c => f.has(authorKey(c))).length;
+  bar.innerHTML = `<span class="af-lbl">Autor:</span>${[...f].map(k => `<span class="af-chip" data-k="${esc(k)}">${esc(names.get(k) || k)}<button title="Quitar">${icon('close', 11)}</button></span>`).join('')}
+    <button class="af-edit">Cambiar…</button><span class="grow"></span>
+    <span class="af-n">${n} de ${t.data.commits.length} commits cargados</span><button class="af-clear">Quitar filtro</button>`;
+  $$('.af-chip button', bar).forEach(b => b.onclick = () => { const s = new Set(f); s.delete(b.parentElement.dataset.k); setAuthorFilter(t, s); });
+  $('.af-edit', bar).onclick = e => authorPicker(e.currentTarget);
+  $('.af-clear', bar).onclick = () => setAuthorFilter(t, []);
+}
+
+function closeAuthorPicker() { $('.af-pop')?.remove(); }
+function authorPicker(anchor) {
+  const t = tab();
+  if (!t?.data) return;
+  if ($('.af-pop')) return closeAuthorPicker();
+  const counts = new Map();
+  for (const c of t.data.commits) {
+    const k = authorKey(c);
+    if (!k) continue;
+    const a = counts.get(k) || { k, name: c.author, email: c.email, n: 0 };
+    a.n++; counts.set(k, a);
+  }
+  const me = (profile()?.authorName || globalIdentity.name || '').trim().toLowerCase();
+  const list = [...counts.values()].sort((a, b) => (b.k === me) - (a.k === me) || b.n - a.n || a.name.localeCompare(b.name));
+  const sel = new Set(t.authorFilter || []);
+  const pop = h(`<div class="af-pop"><input class="af-q" placeholder="Buscar autor…" spellcheck="false">
+    <div class="af-list"></div>
+    <div class="af-foot"><span class="af-hint">Ctrl+clic: elegir varios</span><span class="grow"></span><button class="secondary af-none">Todos</button></div></div>`);
+  const box = $('.af-list', pop), q = $('.af-q', pop);
+  const draw = () => {
+    const term = q.value.trim().toLowerCase();
+    box.innerHTML = '';
+    for (const a of list) {
+      if (term && !a.k.includes(term) && !(a.email || '').toLowerCase().includes(term)) continue;
+      const it = h(`<div class="af-it ${sel.has(a.k) ? 'on' : ''}" title="${esc(a.email || '')}"><span class="af-ck">${sel.has(a.k) ? icon('check', 12) : ''}</span>
+        <span class="af-name">${esc(a.name)}${a.k === me ? ' <i>(tú)</i>' : ''}</span><span class="af-cnt">${a.n}</span></div>`);
+      it.onclick = e => {
+        if (e.ctrlKey || e.metaKey) { sel.has(a.k) ? sel.delete(a.k) : sel.add(a.k); draw(); setAuthorFilter(t, sel); return; }
+        setAuthorFilter(t, sel.has(a.k) && sel.size === 1 ? [] : [a.k]);
+        closeAuthorPicker();
+      };
+      box.appendChild(it);
+    }
+    if (!box.children.length) box.innerHTML = '<div class="af-empty">Ningún autor coincide</div>';
+  };
+  q.oninput = draw;
+  q.onkeydown = e => {
+    if (e.key === 'Escape') closeAuthorPicker();
+    if (e.key === 'Enter') $('.af-it', box)?.click();
+  };
+  $('.af-none', pop).onclick = () => { setAuthorFilter(t, []); closeAuthorPicker(); };
+  draw();
+  document.body.appendChild(pop);
+  const r = anchor.getBoundingClientRect();
+  pop.style.top = Math.min(r.bottom + 4, innerHeight - pop.offsetHeight - 8) + 'px';
+  pop.style.left = Math.max(8, Math.min(r.left, innerWidth - pop.offsetWidth - 8)) + 'px';
+  q.focus();
 }
 
 function refsFor(c, d) {
@@ -596,6 +692,7 @@ function renderGraph() {
   d._remote = new Map(d.branches.remote.map(r => [r.name, r]));
   const commits = graphList(d);
   t._list = commits;
+  renderAuthorFilterBar();
   const { rows, maxLanes } = layoutGraph(commits);
   const graphW = Math.min(MAX_GRAPH_W, Math.max(70, GRAPH_PAD * 2 + (maxLanes - 1) * LANE_W + 6));
   document.documentElement.style.setProperty('--graph-w', graphW + 'px');
@@ -658,6 +755,7 @@ function renderGraph() {
   body.appendChild(svg);
   body.appendChild(frag);
   $$('.pill[data-ref]', body).forEach(p => makeDraggable(p, p.dataset.ref));
+  $$('.bt .more', body).forEach(makeDropZone);
 
   if (d.commits.length >= d.limit) {
     const more = h(`<div class="load-more" style="top:${commits.length * ROW_H}px"><button>Cargar más commits (mostrando ${d.limit})</button></div>`);
@@ -683,7 +781,7 @@ function selectCommit(hash, scroll) {
       row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash');
     }
   } else if (scroll && hash !== WIP) {
-    toast('Ese commit no está entre los cargados. Usa "Cargar más commits" al final del árbol.');
+    toast(t.authorFilter?.size ? 'Ese commit está oculto por el filtro de autor.' : 'Ese commit no está entre los cargados. Usa "Cargar más commits" al final del árbol.');
   }
   renderDetail();
 }
@@ -781,9 +879,10 @@ async function renderDetail() {
   const counts = {};
   c.files.forEach(f => { counts[f.status] = (counts[f.status] || 0) + 1; });
   panel.innerHTML = '';
-  const top = h(`<div class="dt-top"><span class="sha">${stash ? esc(stash.ref) : 'commit:'} <b>${short(c.hash)}</b></span><span class="grow"></span>
+  const top = h(`<div class="dt-top"><span class="sha">${stash ? esc(stash.ref) : 'commit:'} <b class="sha-copy" title="Copiar SHA completo (${c.hash})">${short(c.hash)}</b></span><span class="grow"></span>
     <button class="ai-btn" data-explain title="Explicar este commit con IA">${icon('sparkle', 14)}Explicar commit</button>
     <button class="dt-x" title="Cerrar">${icon('close', 16)}</button></div>`);
+  $('.sha-copy', top).onclick = () => { navigator.clipboard.writeText(c.hash); toast(`SHA copiado: ${c.hash}`, 'ok'); };
   $('.dt-x', top).onclick = () => { t.selected = null; closeDiff(); $$('.commit-row.selected').forEach(r => r.classList.remove('selected')); renderDetail(); };
   $('[data-explain]', top).onclick = e => explainCommit(hash, e.currentTarget);
   panel.appendChild(top);
@@ -1142,8 +1241,13 @@ function branchMenu(e, ref) {
 }
 
 function commitMenu(e, hash) {
+  const t = tab(), c = t?.data?.commits.find(x => x.hash === hash);
+  const k = c && authorKey(c);
   const items = [
     [icon('file', 14) + 'Copiar hash', () => navigator.clipboard.writeText(hash)],
+    c && k && (t.authorFilter?.size === 1 && t.authorFilter.has(k)
+      ? [icon('close', 14) + 'Quitar filtro de autor', () => setAuthorFilter(t, [])]
+      : [icon('search', 14) + `Ver solo commits de ${esc(c.author)}`, () => setAuthorFilter(t, [k])]),
     [icon('branch', 14) + 'Crear rama aquí', () => newBranch(hash)],
     [icon('worktree', 14) + 'Crear worktree aquí', () => newWorktree(hash)],
     [icon('sparkle', 14) + 'Explicar con IA', () => { selectCommit(hash); explainCommit(hash); }],
@@ -1199,10 +1303,41 @@ function makeDraggable(el, ref) {
   el.addEventListener('dragleave', () => el.classList.remove('drop-ok'));
   el.addEventListener('drop', e => {
     e.preventDefault();
+    e.stopPropagation();
     el.classList.remove('drop-ok');
-    if (dragRef && dragRef !== ref) onDropRef(e, dragRef, ref);
+    const src = dragRef;
     dragRef = null;
+    if (src && src !== ref) dropOnRefs(e, src, el, ref);
   });
+}
+
+// La pastilla "+N" de un commit con varias ramas también acepta que se suelte una rama encima.
+function makeDropZone(el) {
+  el.addEventListener('dragover', e => { if (!dragRef) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; el.classList.add('drop-ok'); });
+  el.addEventListener('dragleave', () => el.classList.remove('drop-ok'));
+  el.addEventListener('drop', e => {
+    e.preventDefault(); e.stopPropagation();
+    el.classList.remove('drop-ok');
+    const src = dragRef;
+    dragRef = null;
+    if (src) dropOnRefs(e, src, el, null);
+  });
+}
+
+// Si el commit de destino tiene varias ramas, se pregunta sobre cuál se suelta (para merge, rebase o pull request).
+function dropOnRefs(e, src, el, ref) {
+  const bt = el.closest('.bt');
+  let refs = [ref];
+  if (bt && !el.closest('.bt-pop')) refs = [...new Set($$('.bt-pop .pill[data-ref]', bt).map(p => p.dataset.ref))];
+  const srcName = src.slice(2);
+  refs = refs.filter(r => r && r !== src && r.slice(2) !== srcName);
+  if (!refs.length) return;
+  if (refs.length === 1) return onDropRef(e, src, refs[0]);
+  menu(e, [
+    { head: `${srcName}  →  ¿sobre qué rama?` },
+    ...refs.map(r => [icon(r[0] === 'L' ? 'laptop' : 'cloud', 14) + esc(r.slice(2)), () => onDropRef(e, src, r)]),
+    '-', [icon('close', 14) + 'Cancelar', () => {}],
+  ]);
 }
 
 // prDialog está en prdialog.js
@@ -1604,7 +1739,9 @@ function wire() {
     c.classList.toggle('narrow', w < 940); c.classList.toggle('narrower', w < 800); c.classList.toggle('narrowest', w < 660);
   }).observe($('#center'));
 
+  $('#af-head').onclick = e => authorPicker(e.currentTarget);
   document.addEventListener('mousedown', e => {
+    if (!e.target.closest('.af-pop, #af-head, .af-edit')) closeAuthorPicker();
     if (!e.target.closest('#ctxmenu, .ctxsub')) { $('#ctxmenu').classList.add('hidden'); closeSubmenu(); }
     if (!e.target.closest('.bt.pinned, #ctxmenu, .ctxsub')) $$('.bt.pinned').forEach(x => x.classList.remove('pinned'));
     if (!e.target.closest('.pmenu, #tb-profile')) closePMenu();

@@ -884,3 +884,35 @@ button.rv:disabled { opacity: .45; cursor: default; }
 .at-agent input { width: auto !important; flex: none; margin: 3px 0 0 !important; display: inline-block !important; }
 .at-agent { flex-direction: row !important; }
 .dialog label.at-agent { display: flex !important; align-items: flex-start; gap: 10px; margin: 0; }
+
+/* ---------- 1.0.12: cabecera del árbol recortada, SHA copiable, filtro por autor ---------- */
+#center { overflow: hidden; min-width: 260px; }
+#detail { flex: 0 1 var(--detail-w, 380px); min-width: 300px; }
+.dt-top .sha-copy { cursor: pointer; border-radius: 3px; padding: 0 2px; }
+.dt-top .sha-copy:hover { background: var(--bg-hover, rgba(255,255,255,.08)); color: var(--accent); }
+.af-head { cursor: pointer; user-select: none; }
+.af-head:hover, .af-head.on { color: var(--accent); }
+.af-head .af-ic { font-size: 9px; opacity: .8; }
+#graph-filter { display: flex; align-items: center; gap: 6px; padding: 5px 10px; background: var(--bg-3); border-bottom: 1px solid var(--line); font-size: 12px; flex-wrap: wrap; }
+#graph-filter.hidden { display: none; }
+#graph-filter .af-lbl { color: var(--text-2); }
+#graph-filter .af-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 8px; border-radius: 10px; background: rgba(77,150,255,.16); color: var(--text); border: 1px solid rgba(77,150,255,.4); }
+#graph-filter .af-chip button { background: none; border: 0; color: var(--text-2); padding: 0 2px; cursor: pointer; display: flex; }
+#graph-filter .af-chip button:hover { color: var(--err); }
+#graph-filter button.af-edit, #graph-filter button.af-clear { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; padding: 2px 4px; }
+#graph-filter button:hover { text-decoration: underline; }
+#graph-filter .af-n { color: var(--text-2); }
+.af-pop { position: fixed; z-index: 60; width: 300px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.45); display: flex; flex-direction: column; }
+.af-pop .af-q { margin: 8px; padding: 6px 9px; border-radius: 5px; border: 1px solid var(--line-2); background: var(--bg); color: var(--text); font: inherit; outline: none; }
+.af-pop .af-q:focus { border-color: var(--accent); }
+.af-pop .af-list { max-height: 340px; overflow: auto; padding: 0 4px 4px; }
+.af-pop .af-it { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 5px; cursor: pointer; }
+.af-pop .af-it:hover { background: rgba(255,255,255,.06); }
+.af-pop .af-it.on { background: rgba(77,150,255,.16); }
+.af-pop .af-ck { width: 14px; display: flex; color: var(--accent); flex: none; }
+.af-pop .af-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.af-pop .af-name i { color: var(--text-2); font-style: normal; font-size: 11px; }
+.af-pop .af-cnt { color: var(--text-2); font-size: 11px; }
+.af-pop .af-empty { padding: 10px; color: var(--text-2); text-align: center; }
+.af-pop .af-foot { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-top: 1px solid var(--line); font-size: 11px; color: var(--text-2); }
+.af-pop .af-foot button { padding: 3px 10px; font-size: 12px; }

@@ -52,6 +52,8 @@ Usa el `git` que ya tienes instalado: no cambia tu configuración ni tus reposit
 - **Tareas de Jira en la barra lateral**: eliges el tablero de Jira de cada repositorio (opcionalmente solo el sprint activo) y ves sus tareas sin asignar o las tuyas, filtrando por proyecto (el filtro se guarda por repositorio). Clic para ver la tarjeta; marca las que ya tienen rama.
 - **Tarea de la rama siempre a mano**: la rama creada desde un ticket queda vinculada a su tarea; la clave y el estado aparecen junto a la rama en la barra superior y en el panel de cambios. La tarjeta tiene *Copiar todo* (título, datos, descripción y comentarios).
 - **Modelo de Copilot**: elige el modelo (Claude, GPT, Gemini, MAI, Grok… o Automático) desde el menú de IA, con la lista de la CLI oficial.
+- **Filtro por autor**: pulsa la columna «Autor» (o clic derecho en un commit) para ver solo los commits de una o varias personas; el árbol sigue conectado.
+- **Varias ramas en el mismo commit**: al soltar una rama encima, Git Árbol pregunta sobre cuál hacer el merge, rebase o pull request.
 - **Atender con IA**: desde la tarjeta de Jira, abre el proyecto en VS Code con un chat nuevo de Copilot en modo agente y la tarea pegada (con sus imágenes), o una terminal con Copilot CLI o Claude Code. Puede crear antes la rama de la tarea.
 - **Hooks de Husky.Net**: si un commit falla porque faltan las herramientas de .NET del repo, Git Árbol ofrece ejecutar `dotnet tool restore` y reintentar.
 - **Rama desde un ticket**: crea `feature/ABC-123-descripcion` (o `bugfix/`, según el tipo y las convenciones del repo) desde la base actualizada, y opcionalmente te asigna la tarea en Jira.
