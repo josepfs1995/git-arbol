@@ -362,7 +362,7 @@ async function attendIssue(i) {
     ${t.ospec?.enabled ? `<label class="check at-os"><input type="checkbox" name="os" ${settings.attendOpenspec === false ? '' : 'checked'}/> <span><b>Usar OpenSpec</b>: crear primero la propuesta (proposal, design, tasks) sin programar; después la implementas con «Implementar con IA» desde la sección OpenSpec.</span></label>` : ''}
     <label>Rama</label><div class="at-branch"></div>
     <label>Prompt <small>(puedes editarlo)</small></label><textarea name="prompt" spellcheck="false"></textarea>
-    <div class="note at-osnote hidden">Se envía solo esta línea; la tarea completa de Jira (descripción, comentarios e imágenes) se adjunta como archivo <b>${esc(i.key)}.md</b>.</div>
+    <div class="note at-osnote hidden">El comando va en la primera línea y debajo el contenido de la historia; además se adjunta como archivo <b>${esc(i.key)}.md</b> (con sus imágenes).</div>
     <div class="at-imgs note"></div>
     <div class="actions"><span class="at-msg"></span><span class="grow"></span><button type="button" class="secondary" data-cancel>Cancelar</button><button type="submit" class="primary" disabled>${icon('sparkle', 14)} Atender</button></div></form>`);
   const close = openModal(dlg);
@@ -387,7 +387,7 @@ async function attendIssue(i) {
     if (f.prompt.dataset.edited) return;
     // OpenSpec: una sola línea "/opsx-propose <qué se necesita>"; la tarea completa va como archivo adjunto.
     f.prompt.value = useOs()
-      ? ospecLead('propose', f.agent?.value || settings.attendAgent, `${String(i.summary || '').replace(/^\s*(\[[^\]]*\]\s*)+/, '').trim()} (tarea de Jira ${i.key})`)
+      ? `${ospecLead('propose', f.agent?.value || settings.attendAgent, `${String(i.summary || '').replace(/^\s*(\[[^\]]*\]\s*)+/, '').trim()} (tarea de Jira ${i.key})`)}\n\nCrea solo los artefactos de planificación (proposal, design, specs y tasks), sin implementar.${branchName() ? ` Rama actual: ${branchName()}.` : ''} Contenido de la historia de usuario:\n\n${jiraPlain(i)}`
       : attendPrompt(i, branchName());
     const note = $('.at-osnote', dlg);
     if (note) note.classList.toggle('hidden', !useOs());

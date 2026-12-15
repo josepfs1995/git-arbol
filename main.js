@@ -512,10 +512,10 @@ async function attendIssue(cwd, { agent, key, prompt, context, images, dryRun })
   const a = agents[agent];
   if (!a) throw new Error({ vscode: 'No se encontró VS Code (comando code).', copilot: 'No se encontró la CLI de GitHub Copilot.', claude: 'No se encontró Claude Code (comando claude).' }[agent] || 'Agente desconocido.');
   let first = String(prompt).trim();
-  if (first.startsWith('/')) first = first.replace(/\s*\n\s*/g, ' ');
   const { file, imgs } = await writeTaskFiles(cwd, key, context ? String(context) : String(prompt), images);
   const relFile = path.relative(cwd, file).replace(/\\/g, '/');
-  const vsInput = context ? `${first} (el detalle completo está en el archivo adjunto ${path.basename(file)}${imgs.length ? ', con sus imágenes' : ''})` : first;
+  // VS Code recibe el prompt completo (comando + contenido de la tarea); el archivo de la tarea va además adjunto.
+  const vsInput = context && !first.includes('\n') ? `${first} (el detalle completo está en el archivo adjunto ${path.basename(file)}${imgs.length ? ', con sus imágenes' : ''})` : first;
   // Comando de prompt del repo (/opsx-propose …): se adjunta también su archivo .prompt.md, por si el chat no reconoce la barra.
   const cmd = first.match(/^\/([\w.-]+)/);
   const promptFile = cmd ? path.join(cwd, '.github', 'prompts', `${cmd[1]}.prompt.md`) : '';
@@ -524,7 +524,7 @@ async function attendIssue(cwd, { agent, key, prompt, context, images, dryRun })
   if (agent === 'vscode') {
     // 1) Abre (o enfoca) la carpeta del proyecto. 2) Abre un chat nuevo en modo agente en esa ventana con el prompt por stdin.
     const runCode = (args, input) => new Promise((resolve, reject) => {
-      const p = spawn('cmd.exe', ['/d', '/s', '/c', `"${a.path}" ${args.map(x => `"${x}"`).join(' ')}`], { cwd, windowsHide: true, windowsVerbatimArguments: true, stdio: [input ? 'pipe' : 'ignore', 'ignore', 'pipe'] });
+      const p = spawn('cmd.exe', ['/d', '/s', '/c', `""${a.path}" ${args.map(x => `"${x}"`).join(' ')}"`], { cwd, windowsHide: true, windowsVerbatimArguments: true, stdio: [input ? 'pipe' : 'ignore', 'ignore', 'pipe'] });
       let err = '';
       p.stderr.on('data', d => { err += d; });
       p.on('error', reject);
@@ -541,7 +541,9 @@ async function attendIssue(cwd, { agent, key, prompt, context, images, dryRun })
   // Agentes de terminal: una consola nueva en la carpeta del repo, con un .cmd que arranca la sesión interactiva.
   // Se envía el prompt tal cual si cabe en una línea; si es largo o de varias líneas, se cita el archivo que lo contiene.
   const short = !first.includes('\n') && first.length < 1800;
-  const line = context && short ? `${first} (el detalle completo esta en el archivo ${relFile}${imgs.length ? '; las imagenes adjuntas estan en la misma carpeta' : ''})`
+  const firstLine = first.split('\n')[0].trim();
+  const line = first.startsWith('/') && !short ? `${firstLine} (el detalle completo esta en el archivo ${relFile}${imgs.length ? '; las imagenes adjuntas estan en la misma carpeta' : ''})`
+    : context && short ? `${first} (el detalle completo esta en el archivo ${relFile}${imgs.length ? '; las imagenes adjuntas estan en la misma carpeta' : ''})`
     : short ? first
     : /^[A-Z][A-Z0-9_]*-\d+$/.test(key) ? `Atiende la tarea de Jira ${key}. La descripcion completa esta en el archivo ${relFile}${imgs.length ? ' (las imagenes adjuntas estan en la misma carpeta)' : ''}: leelo primero, revisa el codigo relacionado, propon un plan breve y despues implementalo. No hagas commit ni push sin que te lo pida.`
     : `Lee el archivo ${relFile} y sigue sus instrucciones.`;
