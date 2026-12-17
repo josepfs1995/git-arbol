@@ -54,7 +54,7 @@ function toast(msg, kind = '', link) {
     el.appendChild(a);
   }
   $('#toasts').appendChild(el);
-  setTimeout(() => el.remove(), kind === 'err' ? 10000 : link ? 15000 : 4500);
+  setTimeout(() => el.remove(), kind === 'err' || kind === 'news' ? 10000 : link ? 15000 : 4500);
   el.onclick = () => el.remove();
 }
 
@@ -149,6 +149,7 @@ async function switchProfile(id) {
   renderAll();
   if (t && !t.data) await refresh(t);
   if (t) $('#graph-scroll').scrollTop = t.scroll || 0;
+  autoFetch(t, 60e3);
   toast(`Perfil "${p.name}" · ${state.tabs.length} pestaña${state.tabs.length === 1 ? '' : 's'}`, 'ok');
 }
 
@@ -247,7 +248,66 @@ async function activateTab(i) {
   const t = tab();
   if (t && !t.data) { renderAll(); await refresh(t); } else renderAll();
   if (t) $('#graph-scroll').scrollTop = t.scroll || 0;
+  autoFetch(t, 60e3);
 }
+
+// ---------- Fetch automático: al abrir un repositorio, al volver a la ventana y cada 5 minutos ----------
+const AUTO_FETCH_MS = 5 * 60e3;
+async function autoFetch(t, maxAge = AUTO_FETCH_MS) {
+  if (settings.autoFetch === false || !t?.data?.remotes?.length || t.fetching || t.busy || Date.now() - (t.fetchedAt || 0) < maxAge) return;
+  const btn = $('[data-act="fetch"]');
+  btn.classList.add('busy');
+  let r;
+  t.fetching = window.api.action(t.path, 'autoFetch').then(x => { r = x; }, e => { r = { error: cleanErr(e), added: [], removed: [], updated: [] }; });
+  await t.fetching;
+  t.fetching = null;
+  t.fetchedAt = Date.now();
+  if (!state.tabs.some(x => x.fetching)) btn.classList.remove('busy');
+  t.fetchError = r.error;
+  if (r.error && !t.fetchWarned) {
+    t.fetchWarned = true;
+    if (t === tab()) toast(`No se pudo hacer el fetch automático de ${t.data.name}: puede que no veas los últimos cambios del remoto.\n${r.error.split('\n').slice(0, 4).join('\n')}`, 'err');
+  } else if (!r.error) t.fetchWarned = false;
+  fetchTitle();
+  if (!r.added.length && !r.removed.length && !r.updated.length) return;
+  // No se redibuja mientras escribes, arrastras, ves un diff o tienes un menú o diálogo abierto.
+  while (t === tab() && uiBusy(t)) await new Promise(ok => setTimeout(ok, 700));
+  if (!state.tabs.includes(t)) { t.data = null; return; }
+  await refreshKeepingPlace(t);
+  if (t === tab()) toast(fetchSummary(t, r), 'news');
+}
+function uiBusy(t) {
+  const a = document.activeElement;
+  return !!(t.busy || t.diff || dragRef || $('.af-pop') || !$('#modal').classList.contains('hidden') || !$('#ctxmenu').classList.contains('hidden')
+    || (a && a.id !== 'search' && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && document.hasFocus()));
+}
+// Refresca sin que el árbol salte: la primera fila visible se queda en el mismo sitio aunque entren commits por encima.
+async function refreshKeepingPlace(t) {
+  const sc = $('#graph-scroll'), side = $('#side-lists'), y = sc.scrollTop, sy = side.scrollTop;
+  const i = Math.floor(y / ROW_H), anchor = t === tab() && y > 0 ? t._list?.[i]?.hash : null;
+  await refresh(t, true);
+  if (t !== tab()) return;
+  const j = anchor ? t._list.findIndex(c => c.hash === anchor) : -1;
+  sc.scrollTop = j >= 0 ? y + (j - i) * ROW_H : y;
+  side.scrollTop = sy;
+}
+function fetchSummary(t, r) {
+  const names = l => l.slice(0, 4).join(', ') + (l.length > 4 ? ` y ${l.length - 4} más` : '');
+  const isBranch = k => t.data.remotes.some(x => k.startsWith(x.name + '/'));
+  const added = r.added.filter(isBranch), tags = r.added.length - added.length, removed = r.removed.filter(isBranch), upd = r.updated.filter(isBranch);
+  const cur = t.data.branches.local.find(b => b.current);
+  return ['Novedades del remoto',
+    added.length && `· ${added.length} rama(s) nueva(s): ${names(added)}`,
+    upd.length && `· ${upd.length} rama(s) con commits nuevos: ${names(upd)}`,
+    removed.length && `· ${removed.length} rama(s) eliminada(s): ${names(removed)}`,
+    tags && `· ${tags} etiqueta(s) nueva(s)`,
+    cur?.behind && `A ${cur.name} le faltan ${cur.behind} commit(s)`].filter(Boolean).join('\n');
+}
+function fetchTitle() {
+  const t = tab(), b = $('[data-act="fetch"]');
+  b.title = 'git fetch --all --prune' + (t?.fetchedAt ? `\nÚltimo fetch automático: ${fmtDate(t.fetchedAt)}${t.fetchError ? ' (falló)' : ''}` : '');
+}
+setInterval(() => { if (document.visibilityState === 'visible') autoFetch(tab()); }, 30e3);
 
 function closeTab(i) {
   state.tabs.splice(i, 1);
@@ -461,8 +521,8 @@ function renderSidebar() {
       renderTreeInto(el, tree, 'R', 0, (r, leafName, depth) => sideItem({
         ico: icon('branch', 14), name: leafName, depth, ref: `R:${r.name}`,
         meta: r.hasLocal ? '' : '<span class="ab" title="No hay rama local con este nombre">sin local</span>',
-        title: `${r.name}\nDoble clic: crear/cambiar a la rama local · Arrastra para merge / PR`,
-        acts: [['Checkout', () => checkoutRemote(r)]],
+        title: `${r.name}\nDoble clic: ir a la rama local (la crea o la actualiza con el remoto) · Arrastra para merge / PR`,
+        acts: [[d.branches.local.some(b => b.current && b.name === r.branch) ? 'Actualizar' : 'Checkout', () => checkoutRemote(r)]],
         onClick: () => selectCommit(r.hash, true),
         onDbl: () => checkoutRemote(r),
         onCtx: e => branchMenu(e, `R:${r.name}`),
@@ -1168,6 +1228,9 @@ async function run(name, args, okMsg, btn) {
   btn?.classList.add('busy');
   $$('#toolbar .tb-btn').forEach(b => { b.disabled = true; });
   let ok = true, rejected = false;
+  t.busy = true;
+  // Si hay un fetch automático en marcha, se le deja terminar para no chocar con él (como mucho 15 s).
+  if (t.fetching) await Promise.race([t.fetching, new Promise(r => setTimeout(r, 15000))]);
   try {
     const out = await window.api.action(t.path, name, args);
     const txt = typeof out === 'string' ? out.trim() : '';
@@ -1179,6 +1242,7 @@ async function run(name, args, okMsg, btn) {
   } finally {
     btn?.classList.remove('busy');
     await refresh(t);
+    t.busy = false;
   }
   if (rejected) await pushRejectedDlg(t, name === 'push' ? undefined : args.name || args.branch, name === 'pushBranch' || !!args.named);
   return ok;
@@ -1220,7 +1284,8 @@ const checkout = name => run('checkout', { branch: name }, `Cambiado a ${name}`)
 function checkoutRemote(r) {
   const d = tab().data;
   const local = d.branches.local.find(b => b.name === r.branch);
-  if (local) return local.current ? toast(`Ya estás en ${local.name}`) : checkout(r.branch);
+  // Ya existe la local: se cambia a ella y se pone al día con la del remoto.
+  if (local) return run('goToRemoteBranch', { name: r.branch, remoteBranch: r.name }, '');
   return run('checkoutRemote', { remoteBranch: r.name, localName: r.branch }, `Creada ${r.branch} siguiendo a ${r.name}`);
 }
 
@@ -1296,7 +1361,7 @@ function branchMenu(e, ref) {
     items.push('-');
     if (!isCur) items.push([icon('check', 14) + 'Cambiar a esta rama', () => checkout(r.name)]);
   } else {
-    items.push([icon('check', 14) + (r.local ? `Cambiar a ${r.branch}` : `Checkout como rama local ${r.branch}`), () => checkoutRemote(r.remote || { name: r.name, branch: r.branch })]);
+    items.push([icon('check', 14) + (r.local ? (r.local.current ? `Actualizar ${r.branch} con ${r.name}` : `Cambiar a ${r.branch} y actualizarla`) : `Checkout como rama local ${r.branch}`), () => checkoutRemote(r.remote || { name: r.name, branch: r.branch })]);
     if (r.local && r.local.upstream === r.name) {
       items.push([icon('pull', 14) + `Pull: actualizar ${r.branch} desde ${r.name}`, () => run('pullBranch', { name: r.branch }, r.local.current ? `Pull de ${r.branch} hecho` : '')]);
     }
@@ -1766,6 +1831,13 @@ function wire() {
           [icon('fetch', 14) + 'Fetch (todos los remotos)', () => run('fetch', {}, 'Fetch completado', $('[data-act="fetch"]'))],
           [icon('pull', 14) + 'Pull (solo fast-forward)', () => run('pull', {}, 'Pull completado', $('[data-act="pull"]'))],
           [icon('rebase', 14) + 'Pull con rebase', () => run('pullRebase', {}, 'Pull con rebase completado', $('[data-act="pull"]'))],
+          '-',
+          [icon(settings.autoFetch === false ? 'close' : 'check', 14) + `Fetch automático: ${settings.autoFetch === false ? 'desactivado' : 'activado (al abrir y cada 5 min)'}`, () => {
+            settings.autoFetch = settings.autoFetch === false;
+            persist();
+            toast(`Fetch automático ${settings.autoFetch ? 'activado' : 'desactivado'}`, 'ok');
+            autoFetch(tab(), 0);
+          }],
         ]);
       }
       if (a === 'stash') {
@@ -1922,7 +1994,7 @@ function wire() {
     if (Date.now() - last < 2000 || !tab()) return;
     last = Date.now();
     const sc = $('#graph-scroll').scrollTop;
-    refresh(tab(), true).then(() => { $('#graph-scroll').scrollTop = sc; });
+    refresh(tab(), true).then(() => { $('#graph-scroll').scrollTop = sc; autoFetch(tab(), 60e3); });
   });
 }
 

@@ -10,10 +10,11 @@ const US = '\x1f'; // separador de campos
 const RS = '\x1e'; // separador de registros
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
-function run(cmd, cwd, args, extraEnv = {}) {
+function run(cmd, cwd, args, extraEnv = {}, timeout = 0) {
   return new Promise((resolve, reject) => {
     execFile(cmd, args, {
       cwd,
+      timeout,
       maxBuffer: 256 * 1024 * 1024,
       windowsHide: true,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1', LC_ALL: 'C', ...extraEnv },
@@ -55,10 +56,10 @@ function netAuth(args) {
   };
 }
 const GH_NOT_FOUND = /Repository not found|repository '[^']*github\.com[^']*' not found|Authentication failed for 'https:\/\/github\.com|could not read Username for 'https:\/\/github\.com/i;
-const git = async (cwd, args, env) => {
+const git = async (cwd, args, env, timeout) => {
   const na = netAuth(args);
   try {
-    return await run('git', cwd, ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...identityArgs(), ...(na?.args || []), ...args], { ...(env || {}), ...(na?.env || {}) });
+    return await run('git', cwd, ['-c', 'core.quotepath=false', '-c', 'color.ui=false', ...identityArgs(), ...(na?.args || []), ...args], { ...(env || {}), ...(na?.env || {}) }, timeout);
   } catch (e) {
     if (NET_CMDS.has(args[0]) && GH_NOT_FOUND.test(e.message)) {
       e.message += na
@@ -1057,6 +1058,51 @@ async function prTemplates(cwd, { target, toRemote }) {
 // ---------- Acciones ----------
 const actions = {
   fetch: cwd => git(cwd, ['fetch', '--all', '--prune']),
+  // Fetch en segundo plano: nunca abre ventanas para pedir credenciales y dice qué cambió en las ramas remotas.
+  async autoFetch(cwd) {
+    const refs = async () => new Map((await git(cwd, ['for-each-ref', '--format=%(refname:lstrip=2)%09%(objectname)', 'refs/remotes', 'refs/tags']))
+      .split('\n').filter(l => l && !/^[^\t]+\/HEAD\t/.test(l)).map(l => l.split('\t')));
+    const before = await refs();
+    let error = '';
+    try {
+      await git(cwd, ['fetch', '--all', '--prune', '--no-write-fetch-head'],
+        { GCM_INTERACTIVE: 'never', GIT_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never' }, 90000);
+    } catch (e) { error = e.message; }
+    const after = await refs();
+    return {
+      error,
+      added: [...after.keys()].filter(k => !before.has(k)),
+      removed: [...before.keys()].filter(k => !after.has(k)),
+      updated: [...after.keys()].filter(k => before.has(k) && before.get(k) !== after.get(k)),
+    };
+  },
+  // "Ir a origin/rama" cuando ya existe la local: cambia a ella y la pone al día (solo fast-forward, como un pull).
+  async goToRemoteBranch(cwd, { name, remoteBranch }) {
+    const remote = (await git(cwd, ['remote'])).split('\n').filter(r => r && remoteBranch.startsWith(r + '/')).sort((a, b) => b.length - a.length)[0];
+    if (!remote) throw new Error(`No se encontró el remoto de ${remoteBranch}.`);
+    const R = `refs/remotes/${remoteBranch}`, notes = [];
+    if ((await currentBranch(cwd)) !== name) {
+      const m = await switchWithStash(cwd, ['switch', name], name);
+      notes.push(`Cambiado a ${name}.`);
+      if (m) notes.push(m);
+    }
+    const upstream = (await git(cwd, ['for-each-ref', '--format=%(upstream:short)', `refs/heads/${name}`])).trim();
+    if (upstream && upstream !== remoteBranch) return [...notes, `${name} sigue a ${upstream}, no a ${remoteBranch}: no se ha actualizado.`].join('\n');
+    const short = remoteBranch.slice(remote.length + 1);
+    try { await git(cwd, ['fetch', remote, `+refs/heads/${short}:${R}`]); } catch (e) {
+      if (/couldn't find remote ref/i.test(e.message)) throw new Error([...notes, `${remoteBranch} ya no existe en el remoto: ${name} se queda como estaba.`].join('\n'));
+      notes.push('No se pudo consultar el remoto: se usan los últimos commits conocidos.');
+    }
+    const [ahead, behind] = (await git(cwd, ['rev-list', '--left-right', '--count', `refs/heads/${name}...${R}`])).trim().split(/\s+/).map(Number);
+    if (!behind) return [...notes, ahead ? `${name} está al día y tiene ${ahead} commit(s) sin subir.` : `${name} ya está al día con ${remoteBranch}.`].join('\n');
+    if (ahead) throw new Error([...notes, `${name} y ${remoteBranch} se han separado: tienes ${ahead} commit(s) propio(s) y te faltan ${behind}. No se ha actualizado: usa "Pull con rebase" (flecha junto a Pull).`].join('\n'));
+    try { await git(cwd, ['merge', '--ff-only', R]); } catch (e) {
+      if (!/would be overwritten/i.test(e.message)) throw e;
+      const files = e.message.split('\n').filter(l => /^\t/.test(l)).map(l => l.trim());
+      throw new Error([...notes, `${name} no se ha actualizado: tus cambios sin confirmar tocan archivos que también cambian en ${remoteBranch}${files.length ? ` (${files.slice(0, 5).join(', ')}${files.length > 5 ? '…' : ''})` : ''}. Haz commit o un stash y vuelve a intentarlo.`].join('\n'));
+    }
+    return [...notes, `${name} actualizada con ${behind} commit(s) de ${remoteBranch}.`].join('\n');
+  },
   pull: cwd => git(cwd, ['pull', '--ff-only']),
   // Pull de cualquier rama local: la actual con git pull --ff-only; otra rama, actualizándola desde su upstream sin cambiar de rama.
   async pullBranch(cwd, { name }) {
